@@ -71,6 +71,7 @@ struct QueryFrame
     std::uint64_t generation;
     const float* from;
     const float* to;
+    bool heOnly;
     float output[3]{};
     State state = State::Waiting;
 };
@@ -208,7 +209,8 @@ KHook::Return<void> HookedTraversal(void* volume, const Vec3* from, const Vec3* 
     QueryScope scope(nullptr);
     PrepareVolume(frame);
     if (g_fault || frame.effects.Empty()) return g_traversalDetour.Continue(volume, from, to, container);
-    if (g_cacheEnabled && g_geometry.ShouldCache(frame.prepared, frame.key, frame.query.now, frame.query.generation))
+    // The shared cache is keyed for the full effect set. An HE-only probe always uses direct evaluation.
+    if (!frame.query.heOnly && g_cacheEnabled && g_geometry.ShouldCache(frame.prepared, frame.key, frame.query.now, frame.query.generation))
         frame.geometry.emplace(g_geometry.Bind(frame.prepared, frame.key, frame.query.now, frame.query.generation));
     const auto adjust = !frame.geometry && frame.prepared.bullets.empty() ? &AdjustCell<true> : &AdjustCell<>;
     BorrowedTraversal borrowed(container, context, &frame, adjust);
@@ -240,14 +242,18 @@ KHook::Return<void> AfterGameFrame(ISource2Server*, bool, bool, bool)
     RetireIdleLine();
     return { KHook::Action::Ignore };
 }
-float QueryDensity(const float* start, const float* end, bool corrected)
+float QueryDensity(const float* start, const float* end, bool corrected, float* heBaseline = nullptr)
 {
     if (!MainThread() || !g_ready || g_fault || !start || !end) return std::numeric_limits<float>::quiet_NaN();
     float from[3], to[3];
     std::memcpy(from, start, sizeof(from));
     std::memcpy(to, end, sizeof(to));
     if (!IsFinite({ from[0], from[1], from[2] }) || !IsFinite({ to[0], to[1], to[2] })) return std::numeric_limits<float>::quiet_NaN();
-    if (!HasActiveSmoke()) return 0.0F;
+    if (!HasActiveSmoke())
+    {
+        if (heBaseline) *heBaseline = 0.0F;
+        return 0.0F;
+    }
     const float now = Now();
     if (!std::isfinite(now)) return std::numeric_limits<float>::quiet_NaN();
     const auto generation = g_holes.Generation();
@@ -262,18 +268,28 @@ float QueryDensity(const float* start, const float* end, bool corrected)
     if (corrected)
     {
         const auto& effects = EffectsAt(now, generation);
-        if (!effects.Empty() && HoleCache::MayAffectRay({ from[0], from[1], from[2] }, { to[0], to[1], to[2] }, effects))
+        HoleCache::PreparedView candidates = effects;
+        if (heBaseline) candidates.bullets = {};
+        if (!candidates.Empty() && HoleCache::MayAffectRay({ from[0], from[1], from[2] }, { to[0], to[1], to[2] }, candidates))
         {
+            if (heBaseline)
+            {
+                *heBaseline = query(nullptr);
+                if (!std::isfinite(*heBaseline) || *heBaseline == 0) return *heBaseline;
+            }
             if (!g_lineDetour.EnsureEnabled())
             {
                 Fault("failed to register density hook");
                 return std::numeric_limits<float>::quiet_NaN();
             }
-            QueryFrame frame{ effects, now, generation, from, to };
+            QueryFrame frame{ effects, now, generation, from, to, heBaseline != nullptr };
+            if (frame.heOnly) frame.effects.bulletCount = 0;
             return query(&frame);
         }
     }
-    return query(nullptr);
+    const float native = query(nullptr);
+    if (heBaseline) *heBaseline = native;
+    return native;
 }
 } // namespace
 
@@ -325,6 +341,13 @@ void Remove()
 }
 
 float Density(const float* from, const float* to, bool corrected) { return QueryDensity(from, to, corrected); }
+HeDensity CompareHe(const float* from, const float* to)
+{
+    HeDensity sample{};
+    sample.raw = std::numeric_limits<float>::quiet_NaN();
+    sample.withHe = QueryDensity(from, to, true, &sample.raw);
+    return sample;
+}
 bool Ready() { return g_ready && !g_fault; }
 bool ListResolved() { return g_bindings.smokeListHead != nullptr; }
 const char* Status() { return g_fault ? g_fault.load() : g_ready ? "native-voxel" : "unavailable"; }
