@@ -1,44 +1,31 @@
 # BotVision Developer Guide
 
-## Smoke visibility
+## Reading a smoke query
 
-- [BotVision.h](src/features/vision/BotVision.h) controls density thresholds and revealed players. A negative per-bot threshold restores the global setting.
-- [SmokeDensity.h](src/features/smoke/SmokeDensity.h) provides `Density(from, to, corrected)`. Call it on the server thread with two world-space positions. Pass `true` to include HE and bullet effects. A non-finite result means density is unavailable; use the engine's visibility decision.
+In [`bv_test_los`](README.md#commands), `raw` is the total smoke density along the line. The engine adds up contributions from each cell and each overlapping smoke, so a reading above 1 is normal.
 
-## Diagnostics
-
-Use `bv_status` to check hooks and `bv_test_los <x1> <y1> <z1> <x2> <y2> <z2>` to compare raw and corrected density. To measure the geometry cache, compare tick time in the same scene with `bv_geometry_cache 0` and `1`.
-
-### How much density did an HE remove?
-
-Append `he` to either form of `bv_test_los`. A living player may supply just the destination; anyone, including the server console and RCON, can supply both endpoints. Pick a fixed segment through a smoke and sample it before detonation, while the hole is open, and after recovery.
-
-| Field | Meaning |
+| Mode | How to read the result |
 | --- | --- |
-| `raw` | Native voxel density accumulated over all active smoke volumes on the segment. |
-| `he_only` | Density for the same endpoints with only the admitted HE effects applied per volume. Bullet holes can remain enabled on the server. |
-| `removed` | `raw - he_only`, in native density units. An unaffected overlapping smoke still contributes to both values. |
+| Default | `blocked` is true when the density after HE and bullet effects is positive and reaches the global threshold. |
+| `he` | `he_only` uses native samples with HE effects but no bullet holes. `removed = raw - he_only`. Keep the endpoints fixed when comparing before and after detonation. |
 
-The HE probe makes zero native line queries with an empty smoke list, one when the bounds check rules out all HEs or the raw density is zero, and at most two otherwise. It bypasses the shared geometry cache. An unavailable provider prints a diagnostic instead of a clear reading.
+The HE probe bypasses the shared geometry cache. To measure the cache's effect on gameplay queries, compare tick times in the same scene with `bv_geometry_cache 0` and `1`.
 
-### Native smoke density
+## Sampling and HE occlusion
 
-The following observations are from Windows CS2 1.41.8.1 (SourceRevision 10981323). The plugin calls the engine's `GetSmokeDensityInLine`, so the engine owns the voxel walk and the age weights on the installed build.
+Mode 0 applies bullet and HE effects along the engine's path through 20-unit smoke cells. The engine weights each smoke by age. Mode 1 uses the game's own visibility check.
 
-- Each smoke has a 32 × 32 × 32 grid with 20-unit cells. Ordinary cells contribute `clamp(cellValue / 50, 0, 1)`. At a blocked boundary the engine also inspects the six face neighbors. The grid bounds describe the simulation domain; individual cells can be empty.
-- For each volume, the engine sums the visited contributions and weights the sum by `smoothstep(0.1, 1.5, age) * (1 - smoothstep(17, 22, age))`, with age in seconds. It then adds the volume totals. Values above one are expected. Cell contributions have no segment-length weighting.
-- The optional closest point is the nearest reported first positive sample among the volumes. Screen opacity also depends on the client's rendering inputs, including noise and scene depth.
+- **Smoke selection (< 256 units):** The blast must have a clear trace to at least one [initial smoke source](src/features/smoke/SmokeSources.h), and the smoke must be more than 0.4 seconds old when the HE detonates.
+- **Sample radius (< 250 units):** Inside an affected smoke, each HE changes only samples within this radius of its blast. The [effect calculation](src/features/smoke/SmokeEffects.cpp) applies up to five HEs in order because one can shift the sample position for the next. Each expires after five seconds.
 
-### How an HE enters the calculation
+## Build and test
 
-On detonation, the plugin uses the published explosion position and tick. It tests each smoke's saved initial source centers. A source must be strictly closer than 256 units and pass the existing obstruction trace for this smoke to be admitted. The cached bounds enclose the actual centers, so a blast at least 256 units from that box can skip the source loop entirely. A box overlap still requires the individual distance and trace checks.
+Initialize dependencies with `git submodule update --init --recursive`. Run `./build.ps1 -Windows` or `./build.ps1 -Linux` (WSL); packages are written to `dist/`.
 
-Sampling uses the admitted volume's identity and birth time. The shader-derived rules retain up to five events with ages in `[0, 5)`. A smoke must already have been more than 0.4 seconds old at detonation. Each event acts on samples strictly inside 250 units, and can shift the sample position used by the next event. Event order matters when holes overlap.
+To run the smoke/HE regression tests:
 
-For example, at age 2.75 seconds and radius 220, the radial term is 0.5. Adding the recovery term and applying the residual scale gives a density **factor** of about 0.79143 for this sample. The plugin maps that factor onto the native voxel contribution before accumulation. Client scene-depth terms and the HE's separate explosion particles are outside this density measurement.
-
-## Build from source
-
-Initialize dependencies with `git submodule update --init --recursive`. Run `./build.ps1 -Windows` or `./build.ps1 -Linux` (WSL). Packages are written to `dist/`.
-
-For the smoke/HE regression cases, configure with `-DBOT_VISION_BUILD_TESTS=ON`, build the `smoke_he_tests` target, and run `ctest --test-dir build -C Release --output-on-failure`.
+```sh
+cmake -S . -B build -DBOT_VISION_BUILD_TESTS=ON
+cmake --build build --config Release --target smoke_he_tests
+ctest --test-dir build -C Release --output-on-failure
+```

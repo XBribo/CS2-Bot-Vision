@@ -12,7 +12,7 @@
 
 </div>
 
-Let CS2 bots see through gaps that HE grenades and bullets open in smoke.
+Let CS2 bots see through gaps that bullets and HE grenades open in smoke.
 
 <details>
 <summary>Signature Status</summary>
@@ -24,34 +24,25 @@ Let CS2 bots see through gaps that HE grenades and bullets open in smoke.
 ## Quick Start
 
 1. Install Metamod:Source on the server.
-2. Download your platform's package from [Releases](https://github.com/XBribo/CS2-Bot-Vision/releases/latest).
-3. Copy `addons/` into `game/csgo/` and restart the server.
-4. Run `bv_status` to check plugin status.
+2. Download the [Windows or Linux release](https://github.com/XBribo/CS2-Bot-Vision/releases/latest) and copy `addons/` into `game/csgo/`.
+3. Restart the server and run `bv_status` to check the plugin.
 
 ## Configuration
 
-Edit [`config.json`](configs/addons/BotVision/config.json) in `game/csgo/addons/BotVision/`. Console commands change the current session; use the file for permanent settings.
+Edit [`addons/BotVision/config.json`](configs/addons/BotVision/config.json) under `game/csgo/` for persistent settings. Console changes last one session.
 
-| Setting | Default | Description |
+| Config key | Console command | Effect |
 | --- | --- | --- |
-| `smoke.mode` | `0` | `0` uses smoke density; `1` uses the game's standard smoke check |
-| `smoke.density_threshold` | `0.23` | In mode `0`, lower values make thinner smoke block a bot’s view |
-| `bullet_holes.enabled` | `true` | Let bots see through bullet trails in smoke |
+| `smoke.mode` | `bv_smoke_mode [0\|1]` | `0`: plugin density check; `1`: native smoke check |
+| `smoke.density_threshold` | `bv_density_threshold [value]` | Lower values make thinner smoke block sight in mode 0 |
+| `bullet_holes.enabled` | `bv_bullet_holes [0\|1]` | Account for bullet trails in smoke |
+| `commands.server_only` | File only | Restrict settings changes to the server console or RCON |
 
 ## Commands
 
-| Command | Description |
-| --- | --- |
-| `bv_status` | Show plugin and smoke status |
-| `bv_test_los [fromX fromY fromZ] x y z [he]` | Test smoke from your viewpoint. From the server console or RCON, supply both points. Append `he` to measure only the density removed by HE. |
-| `bv_smoke_mode [0\|1]` | Show or change the smoke mode |
-| `bv_density_threshold [value]` | Show or change the global threshold |
-| `bv_bot_density [slot [value]]` | Show or change a bot’s threshold; a negative value restores the global setting |
-| `bv_bullet_holes [0\|1]` | Show or toggle bullet trails |
-| `bv_reveal add <slot>` / `bv_reveal remove <slot>` | Let bots see the player through smoke, or remove that exception |
-| `bv_reveal list` / `bv_reveal clear` | List or clear revealed players |
-
-For example, `bv_bot_density 2 0.15` sets the threshold for the bot in slot 2. Use `bv_bot_density 2 -1` to restore the global value.
+- `bv_test_los [fromX fromY fromZ] x y z [he]`: measure smoke between two points. Living players can omit the start point to measure from their viewpoint. Append `he` to see how much smoke an HE removed. [Reading the output](TECH.md#reading-a-smoke-query)
+- `bv_bot_density [slot [value]]`: list or set per-bot thresholds. Use `-1` to restore the global threshold for a slot.
+- `bv_reveal add <slot>`: let bots see this player through smoke. Use `bv_reveal remove <slot>` to undo it, `bv_reveal list` to see who's revealed, or `bv_reveal clear` to reset the list.
 
 ## Credits
 
