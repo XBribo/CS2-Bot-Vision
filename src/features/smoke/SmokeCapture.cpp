@@ -196,7 +196,7 @@ bool SourceReachable(Vec3 blast, Vec3 source)
 {
     Ray_t ray;
     Vector start(blast.x, blast.y, blast.z), end(source.x, source.y, source.z);
-    CTraceFilter filter(0x2001, 4, true);
+    CTraceFilter filter(0x2001, 4, /*bIterateEntities=*/false);
     CGameTrace trace;
     g_bindings->traceShape(nullptr, ray, start, end, &filter, &trace);
     // Entity ID 0x8000 blocks client traces.
