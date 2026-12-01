@@ -72,8 +72,7 @@ struct InitialSources
 {
     void* entity;
     SmokeKey key;
-    Vec3 origin;
-    std::vector<Vec3> points;
+    smoke_effects::SmokeSources sources;
 };
 std::vector<InitialSources> g_initialSources;
 struct HeDetonation
@@ -126,11 +125,12 @@ void CaptureInitialSources(void* volume)
     if (!g_readySmoke || static_cast<char*>(g_readySmoke) + g_bindings->config.volumeOffset != volume || g_runtime.faulted()) return;
     if (!g_runtime.readClock().server) return;
     InitialSources snapshot{};
+    Vec3 origin;
     snapshot.entity = g_readySmoke;
     int count = 0, capacity = 0;
     const SmokeSource* data = nullptr;
     if (!SmokeIdentity(snapshot.entity, snapshot.key) || snapshot.key.effectTick < 0 ||
-        !ReadAt(volume, g_bindings->config.volumeOriginOffset, snapshot.origin) || !IsFinite(snapshot.origin) ||
+        !ReadAt(volume, g_bindings->config.volumeOriginOffset, origin) || !IsFinite(origin) ||
         !ReadAt(volume, g_bindings->config.sourceCountOffset, count) || count < 0 ||
         !ReadAt(volume, g_bindings->config.sourceCapacityOffset, capacity) || capacity < count ||
         !ReadAt(volume, g_bindings->config.sourceDataOffset, data) ||
@@ -140,18 +140,18 @@ void CaptureInitialSources(void* volume)
         return;
     }
     // Copy centers before Ready sets DidSmoke.
-    snapshot.points.reserve(count);
+    snapshot.sources.Reserve(count);
     for (int i = 0; i < count; ++i)
     {
         SmokeSource source;
         std::memcpy(&source, data + i, sizeof(source));
         Vec3 center;
-        if (!smoke_effects::SourceCenter(snapshot.origin, source, center))
+        if (!smoke_effects::SourceCenter(origin, source, center))
         {
             g_runtime.fault("invalid initial smoke source coordinate");
             return;
         }
-        snapshot.points.push_back(center);
+        snapshot.sources.Add(center);
     }
     // Retire missing or reused projectiles.
     for (auto it = g_initialSources.begin(); it != g_initialSources.end();)
@@ -239,13 +239,11 @@ void CaptureHe(void* self)
                 g_runtime.fault("invalid smoke identity");
                 return;
             }
-            const auto sources = std::find_if(g_initialSources.begin(), g_initialSources.end(), [&](const auto& entry) {
+            const auto snapshot = std::find_if(g_initialSources.begin(), g_initialSources.end(), [&](const auto& entry) {
                 return entry.entity == smoke && entry.key == key;
             });
             // Ready records sources. Sampling checks smoke age.
-            if (sources != g_initialSources.end() &&
-                smoke_effects::HeAffectsSources(blast, sources->origin, sources->points, SourceReachable))
-                affected.push_back(key);
+            if (snapshot != g_initialSources.end() && snapshot->sources.AdmitsHe(blast, SourceReachable)) affected.push_back(key);
         }
         smoke = next;
     }

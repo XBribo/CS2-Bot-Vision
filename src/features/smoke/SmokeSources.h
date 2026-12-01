@@ -2,6 +2,7 @@
 #include "SmokeEffects.h"
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace cs2bv::smoke_effects {
 // Sources store packed XYZ and simulation feedback.
@@ -21,18 +22,40 @@ inline bool SourceCenter(Vec3 origin, SmokeSource source, Vec3& center)
     return IsFinite(center);
 }
 
-// One reachable source admits the smoke.
-template <typename Trace> bool HeAffectsSources(Vec3 blast, Vec3 origin, std::span<const Vec3> sources, Trace&& reachable)
+// Captured once when the volume becomes ready. HE admission only needs its initial source centers.
+class SmokeSources
 {
-    const float dx = std::max(std::abs(blast.x - origin.x) - 320.0f, 0.0f);
-    const float dy = std::max(std::abs(blast.y - origin.y) - 320.0f, 0.0f);
-    const float dz = std::max(std::abs(blast.z - origin.z) - 320.0f, 0.0f);
-    if (dx * dx + dy * dy + dz * dz >= 256.0f * 256.0f) return false;
-    for (const auto source : sources)
+  public:
+    void Reserve(std::size_t count) { points_.reserve(count); }
+    void Add(Vec3 center)
     {
-        const float x = blast.x - source.x, y = blast.y - source.y, z = blast.z - source.z;
-        if (x * x + y * y + z * z < 256.0f * 256.0f && reachable(blast, source)) return true;
+        if (points_.empty()) minimum_ = maximum_ = center;
+        else
+        {
+            minimum_ = { std::min(minimum_.x, center.x), std::min(minimum_.y, center.y), std::min(minimum_.z, center.z) };
+            maximum_ = { std::max(maximum_.x, center.x), std::max(maximum_.y, center.y), std::max(maximum_.z, center.z) };
+        }
+        points_.push_back(center);
     }
-    return false;
-}
+
+    template <typename Trace> bool AdmitsHe(Vec3 blast, Trace&& reachable) const
+    {
+        if (points_.empty()) return false;
+        constexpr float rangeSquared = 256.0f * 256.0f;
+        const float dx = blast.x - std::clamp(blast.x, minimum_.x, maximum_.x);
+        const float dy = blast.y - std::clamp(blast.y, minimum_.y, maximum_.y);
+        const float dz = blast.z - std::clamp(blast.z, minimum_.z, maximum_.z);
+        if (dx * dx + dy * dy + dz * dz >= rangeSquared) return false;
+        for (const auto source : points_)
+        {
+            const float x = blast.x - source.x, y = blast.y - source.y, z = blast.z - source.z;
+            if (x * x + y * y + z * z < rangeSquared && reachable(blast, source)) return true;
+        }
+        return false;
+    }
+
+  private:
+    std::vector<Vec3> points_;
+    Vec3 minimum_{}, maximum_{};
+};
 } // namespace cs2bv::smoke_effects
