@@ -43,6 +43,7 @@ Edit [`config.json`](configs/addons/BotVision/config.json) in `game/csgo/addons/
 | Command | Description |
 | --- | --- |
 | `bv_status` | Show plugin and smoke status |
+| `bv_test_los [fromX fromY fromZ] x y z [he]` | Test smoke from your viewpoint. From the server console or RCON, supply both points. Append `he` to measure only the density removed by HE. |
 | `bv_smoke_mode [0\|1]` | Show or change the smoke mode |
 | `bv_density_threshold [value]` | Show or change the global threshold |
 | `bv_bot_density [slot [value]]` | Show or change a bot’s threshold; a negative value restores the global setting |

@@ -7,6 +7,7 @@
 #include <string>
 
 #include <engine2/ivengineserver2.h>
+#include <engine2/isource2server.h>
 #include <icvar.h>
 #include <convar.h>
 #include <tier0/dbg.h>
@@ -36,6 +37,7 @@ void ClearRuntime()
     ConVar_Unregister();
     g_pCVar = nullptr;
     commands::g_engine = nullptr;
+    commands::g_gameClients = nullptr;
     cs2_sdk::schema::Reset();
     g_schemaSystem = nullptr;
 }
@@ -68,6 +70,7 @@ bool BotVisionPlugin::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxle
 
     commands::g_engine = static_cast<IVEngineServer2*>(ismm->GetEngineFactory()(INTERFACEVERSION_VENGINESERVER, nullptr));
     if (!commands::g_engine) return fail("IVEngineServer2 unavailable");
+    commands::g_gameClients = static_cast<ISource2GameClients*>(ismm->GetServerFactory()(INTERFACEVERSION_SERVERGAMECLIENTS, nullptr));
     if (!game_time::Initialize()) return fail("NetworkServerService unavailable");
 
     g_pCVar = static_cast<ICvar*>(ismm->GetEngineFactory()(CVAR_INTERFACE_VERSION, nullptr));

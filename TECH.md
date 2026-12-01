@@ -11,7 +11,7 @@ Use `bv_status` to check hooks and `bv_test_los <x1> <y1> <z1> <x2> <y2> <z2>` t
 
 ### How much density did an HE remove?
 
-Run `bv_test_he <x1> <y1> <z1> <x2> <y2> <z2>` from the server console or RCON. Pick a fixed segment through a smoke and sample it before detonation, while the hole is open, and after recovery. Each invocation reports three values for that segment at the current server time.
+Append `he` to either form of `bv_test_los`. A living player may supply just the destination; anyone, including the server console and RCON, can supply both endpoints. Pick a fixed segment through a smoke and sample it before detonation, while the hole is open, and after recovery.
 
 | Field | Meaning |
 | --- | --- |
@@ -19,7 +19,7 @@ Run `bv_test_he <x1> <y1> <z1> <x2> <y2> <z2>` from the server console or RCON. 
 | `he_only` | Density for the same endpoints with only the admitted HE effects applied per volume. Bullet holes can remain enabled on the server. |
 | `removed` | `raw - he_only`, in native density units. An unaffected overlapping smoke still contributes to both values. |
 
-The command schedules no work. It does zero native line queries with an empty smoke list, one when no HE can reach the ray or the raw density is zero, and at most two otherwise. It bypasses the shared geometry cache so that a manual sample and a gameplay query in the same tick cannot reuse each other's effect sets. An unavailable provider prints a diagnostic instead of a clear reading.
+The HE probe makes zero native line queries with an empty smoke list, one when the bounds check rules out all HEs or the raw density is zero, and at most two otherwise. It bypasses the shared geometry cache. An unavailable provider prints a diagnostic instead of a clear reading.
 
 ### Native smoke density
 

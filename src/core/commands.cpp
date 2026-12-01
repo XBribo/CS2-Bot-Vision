@@ -6,6 +6,8 @@
 #include <tier0/dbg.h>
 #include <convar.h>
 #include <engine2/ivengineserver2.h>
+#include <engine2/isource2server.h>
+#include <mathlib/vector.h>
 #include <playerslot.h>
 
 #include <cerrno>
@@ -60,13 +62,6 @@ bool ReadSlot(const CCommandContext& context, const char* argument, int& slot)
     return ReadInt(context, argument, 0, bot_vision::GetMaxBots() - 1, slot);
 }
 
-bool ReadSegment(const CCommandContext& context, const CCommand& args, float (&coordinates)[6])
-{
-    for (int index = 0; index < 6; ++index)
-        if (!ReadFloat(context, args.Arg(index + 1), coordinates[index])) return false;
-    return true;
-}
-
 bool ReadDensity(const CCommandContext& context, const char* argument, float& value, bool allowClear = false)
 {
     if (!ReadFloat(context, argument, value)) return false;
@@ -80,6 +75,7 @@ bool ReadDensity(const CCommandContext& context, const char* argument, float& va
 namespace cs2bv::commands {
 
 IVEngineServer2* g_engine = nullptr;
+ISource2GameClients* g_gameClients = nullptr;
 
 void PrintToCaller(const CCommandContext& context, const char* fmt, ...) // NOLINT(modernize-avoid-variadic-functions)
 {
@@ -131,40 +127,52 @@ CON_COMMAND_F(bv_geometry_cache, "bv_geometry_cache [0|1] - compare cached and u
 }
 
 CON_COMMAND_F(bv_test_los, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
-              "bv_test_los x1 y1 z1 x2 y2 z2 - query smoke density along segment.",
+              "bv_test_los [fromX fromY fromZ] x y z [he] - smoke only; defaults to caller view.",
               FCVAR_NONE)
 {
-    if (args.ArgC() < 7)
+    const bool heOnly = std::strcmp(args.Arg(args.ArgC() - 1), "he") == 0;
+    const int count = args.ArgC() - 1 - static_cast<int>(heOnly);
+    const bool fromPlayer = count == 3;
+    if (!fromPlayer && count != 6)
     {
-        PrintToCaller(context, "usage: bv_test_los <x1> <y1> <z1> <x2> <y2> <z2>\n");
+        PrintToCaller(context, "bv_test_los [x1 y1 z1] x y z [he]\n");
         return;
     }
     float coordinates[6]{};
-    if (!ReadSegment(context, args, coordinates)) return;
+    float* supplied = fromPlayer ? coordinates + 3 : coordinates;
+    for (int arg = 1; arg <= count; ++arg)
+    {
+        if (!ReadFloat(context, args.Arg(arg), supplied[arg - 1])) return;
+    }
+    if (fromPlayer)
+    {
+        const auto slot = context.GetPlayerSlot();
+        auto* clients = cs2bv::commands::g_gameClients;
+        Vector eye;
+        eye.Invalidate();
+        if (clients && slot.IsValid() && clients->IsPlayerSlotOccupied(slot) && clients->IsPlayerAlive(slot))
+            clients->ClientEarPosition(slot, &eye);
+        if (!eye.IsValid())
+        {
+            PrintToCaller(context, "bv_test_los x1 y1 z1 x2 y2 z2 [he]\n");
+            return;
+        }
+        coordinates[0] = eye.x;
+        coordinates[1] = eye.y;
+        coordinates[2] = eye.z;
+    }
+    if (heOnly)
+    {
+        const auto sample = cs2bv::smoke_density::CompareHe(coordinates, coordinates + 3);
+        if (std::isfinite(sample.raw) && std::isfinite(sample.withHe))
+            PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", sample.raw, sample.withHe, sample.raw - sample.withHe);
+        else
+            PrintToCaller(context, "query unavailable (model=%s)\n", cs2bv::smoke_density::Status());
+        return;
+    }
     char buf[1024];
     bot_vision::TestLos(coordinates[0], coordinates[1], coordinates[2], coordinates[3], coordinates[4], coordinates[5], buf, sizeof(buf));
     PrintToCaller(context, "%s", buf);
-}
-
-CON_COMMAND_F(bv_test_he, "Compare native smoke density and HE-only density on one segment.", FCVAR_NONE)
-{
-    if (context.GetPlayerSlot().IsValid())
-    {
-        PrintToCaller(context, "Use the server console or RCON to sample HE density.\n");
-        return;
-    }
-    if (args.ArgC() != 7)
-    {
-        PrintToCaller(context, "usage: bv_test_he <x1> <y1> <z1> <x2> <y2> <z2>\n");
-        return;
-    }
-    float coordinates[6]{};
-    if (!ReadSegment(context, args, coordinates)) return;
-    const auto sample = cs2bv::smoke_density::CompareHe(coordinates, coordinates + 3);
-    if (std::isfinite(sample.raw) && std::isfinite(sample.withHe))
-        PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", sample.raw, sample.withHe, sample.raw - sample.withHe);
-    else
-        PrintToCaller(context, "query unavailable (model=%s)\n", cs2bv::smoke_density::Status());
 }
 
 CON_COMMAND_F(bv_smoke_mode, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
