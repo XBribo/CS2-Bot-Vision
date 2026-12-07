@@ -1,4 +1,5 @@
 #include "SmokeEffects.h"
+#include "SmokeGrid.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -161,23 +162,8 @@ bool HoleCache::MayAffectRay(Vec3 from, Vec3 to, const PreparedView& snapshot)
 float HoleCache::ApplyBullet(float density, float influence) { return Sat(density - (density + .05f) * influence); }
 bool HoleCache::IntersectsVolume(Vec3 start, Vec3 end, Vec3 origin)
 {
-    const Vec3 a = Sub(start, origin), delta = Sub(end, start);
-    const float p[]{ a.x, a.y, a.z }, d[]{ delta.x, delta.y, delta.z };
-    float enter = 0, exit = 1;
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        if (d[axis] == 0)
-        {
-            if (p[axis] < -320 || p[axis] > 320) return false;
-            continue;
-        }
-        float near = (-320 - p[axis]) / d[axis], far = (320 - p[axis]) / d[axis];
-        if (near > far) std::swap(near, far);
-        enter = std::max(enter, near);
-        exit = std::min(exit, far);
-        if (enter > exit) return false;
-    }
-    return true;
+    double enter, exit;
+    return GridRay(start, end).Clip(origin, 320, enter, exit);
 }
 HoleCache::SmokeView HoleCache::ForSmokeView(const Snapshot& snapshot, SmokeKey key, float smokeStart, float now)
 {
@@ -200,9 +186,8 @@ float HoleCache::HeFactor(Vec3 point, const PreparedView& snapshot)
         const auto& h = snapshot.he[i];
         const Vec3 offset = Sub(point, h.event->center);
         const float distance2 = Dot(offset, offset);
-        if (distance2 >= 62500) continue;
+        if (!(distance2 < 250.0f * 250.0f)) continue;
         const float d = std::sqrt(distance2);
-        if (!(d < 250)) continue;
         const float radial = Smooth((d + 250 * h.impulse - 200) / 40);
         factor = std::min(factor, radial + h.recovery);
         const float warp = (1 - Smooth((d - 100) / 150)) * (d >= 1250 * h.age ? 1.0f : 0.0f) * (1 - h.impulse);

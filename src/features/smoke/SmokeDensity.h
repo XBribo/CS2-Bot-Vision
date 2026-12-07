@@ -8,12 +8,8 @@ namespace cs2bv::smoke_density {
 bool Install(
     const nlohmann::json& gamedata, const cs2_sdk::modules::ModuleInfo& server, void*& visibilityTarget, char* error, size_t maxLength);
 void Remove();
-float Density(const float* from, const float* to, bool corrected);
-struct HeDensity
-{
-    float raw, withHe;
-};
-HeDensity CompareHe(const float* from, const float* to);
+float InterpolatedDensity(const float* from, const float* to, float* raw = nullptr);
+float HeOnlyDensity(const float* from, const float* to, float& raw);
 bool Ready();
 bool ListResolved();
 const char* Status();

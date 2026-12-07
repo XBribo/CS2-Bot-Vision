@@ -4,9 +4,9 @@
 #include "Detour.h"
 #include "SmokeTraversal.h"
 #include "SmokeGeometry.h"
+#include "SmokeGrid.h"
 #include "core/log.h"
 #include "core/game_time.h"
-#include "plugin.h"
 #include <thread>
 #include <atomic>
 #include <cmath>
@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <entity2/entityinstance.h>
-#include <engine2/isource2server.h>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <tier0/dbg.h>
@@ -23,8 +23,7 @@
 namespace cs2bv::smoke_density {
 namespace {
 using smoke_bindings::GetSmokeDensityInLine;
-using smoke_effects::BorrowedTraversal;
-using smoke_effects::CellContext;
+using smoke_effects::NativeDensityVisitor;
 using smoke_effects::HoleCache;
 using smoke_effects::IsFinite;
 using smoke_effects::SmokeKey;
@@ -32,17 +31,6 @@ using smoke_effects::Traversal;
 using smoke_effects::Vec3;
 Detour<Traversal> g_traversalDetour;
 Detour<GetSmokeDensityInLine> g_lineDetour;
-struct GameFrameHook : KHook::Virtual<ISource2Server, void, bool, bool, bool>
-{
-    using Virtual::Virtual;
-    bool Attach(ISource2Server* game)
-    {
-        Add(game);
-        std::lock_guard guard(_hooks_stored);
-        return !_addr_hook_ids.empty();
-    }
-};
-std::optional<GameFrameHook> g_frameHook;
 smoke_bindings::Bindings g_bindings;
 const void* g_clockOwner = nullptr;
 float g_lastTime = -1;
@@ -50,7 +38,6 @@ std::thread::id g_serverThread;
 bool g_cacheEnabled = true;
 bool g_ready = false;
 char g_bulletError[256]{};
-// Only the server thread logs faults and changes smoke state.
 std::atomic<const char*> g_fault{ nullptr };
 bool g_faultReported = false;
 const HoleCache& g_holes = smoke_capture::Effects();
@@ -58,6 +45,7 @@ HoleCache::Snapshot g_effects;
 smoke_effects::GeometryCache g_geometry;
 float g_effectsTime = std::numeric_limits<float>::quiet_NaN();
 std::uint64_t g_effectsGeneration = 0;
+enum class Sampling { Interpolated, NativeHe };
 struct QueryFrame
 {
     enum class State
@@ -66,12 +54,12 @@ struct QueryFrame
         Inside,
         Returned
     };
-    HoleCache::Snapshot effects;
+    const HoleCache::Snapshot* effects;
     float now;
     std::uint64_t generation;
     const float* from;
     const float* to;
-    bool heOnly;
+    Sampling sampling;
     float output[3]{};
     State state = State::Waiting;
 };
@@ -84,36 +72,16 @@ struct QueryScope
     QueryScope(const QueryScope&) = delete;
     QueryScope& operator=(const QueryScope&) = delete;
 };
-struct VolumeFrame
-{
-    const QueryFrame& query;
-    void* volume;
-    HoleCache::SmokeView effects;
-    HoleCache::PreparedView prepared;
-    SmokeKey key{};
-    std::optional<smoke_effects::GeometryCache::View> geometry;
-    VolumeFrame(const QueryFrame& owner, void* volumePtr) : query(owner), volume(volumePtr) {}
-    VolumeFrame(const VolumeFrame&) = delete;
-    VolumeFrame& operator=(const VolumeFrame&) = delete;
-};
-bool HasActiveSmoke() { return g_bindings.smokeListHead && *g_bindings.smokeListHead; }
-void ReportFault()
-{
-    if (std::this_thread::get_id() != g_serverThread || g_faultReported) return;
-    if (const char* message = g_fault.load(std::memory_order_relaxed))
-    {
-        g_faultReported = true;
-        Warning("[BotVision] smoke provider unavailable: %s\n", message);
-        BV_LOG_ERROR("Smoke density unavailable: %s", message);
-    }
-}
+bool MainThread() { return std::this_thread::get_id() == g_serverThread; }
 void Fault(const char* message)
 {
     const char* expected = nullptr;
-    g_fault.compare_exchange_strong(expected, message, std::memory_order_relaxed);
-    ReportFault();
+    if (!g_fault.compare_exchange_strong(expected, message, std::memory_order_relaxed)) message = expected;
+    if (!MainThread() || g_faultReported) return;
+    g_faultReported = true;
+    Warning("[BotVision] smoke provider unavailable: %s\n", message);
+    BV_LOG_ERROR("Smoke density unavailable: %s", message);
 }
-bool MainThread() { return std::this_thread::get_id() == g_serverThread; }
 bool HasFault() { return g_fault.load() != nullptr; }
 game_time::Sample ReadClock()
 {
@@ -123,7 +91,6 @@ game_time::Sample ReadClock()
     const bool hasTime = std::isfinite(clock.time);
     if (changedServer || (hasTime && clock.time < g_lastTime))
     {
-        // Clock rollback clears effects. Server changes also clear sources.
         smoke_capture::ResetEffects(changedServer);
         g_geometry.Reset();
     }
@@ -132,55 +99,26 @@ game_time::Sample ReadClock()
     return clock;
 }
 float Now() { return ReadClock().time; }
-void PrepareVolume(VolumeFrame& frame)
+HoleCache::SmokeView VolumeEffects(void* volume, const QueryFrame& query, SmokeKey& key)
 {
-    SmokeKey key;
+    if (!query.effects) return {};
     float startTime = 0;
-    auto* entity = reinterpret_cast<CEntityInstance*>(static_cast<char*>(frame.volume) - g_bindings.config.volumeOffset);
+    auto* entity = reinterpret_cast<CEntityInstance*>(static_cast<char*>(volume) - g_bindings.config.volumeOffset);
     auto* identity = entity->m_pEntity;
     if (!identity)
     {
         Fault("invalid smoke volume");
-        return;
+        return {};
     }
     key.handle = identity->GetRefEHandle().ToInt();
     std::memcpy(&key.effectTick, reinterpret_cast<const char*>(entity) + g_bindings.fields.smokeTick, sizeof(key.effectTick));
-    std::memcpy(&startTime, static_cast<const char*>(frame.volume) + g_bindings.config.volumeTimeOffset, sizeof(startTime));
+    std::memcpy(&startTime, static_cast<const char*>(volume) + g_bindings.config.volumeTimeOffset, sizeof(startTime));
     if (key.handle == 0xffffffffu || !std::isfinite(startTime))
     {
         Fault("invalid smoke volume");
-        return;
+        return {};
     }
-    frame.key = key;
-    frame.effects = HoleCache::ForSmokeView(frame.query.effects, key, startTime, frame.query.now);
-    frame.prepared = frame.effects;
-}
-template <bool DirectHe = false>
-void AdjustCell(void* state, CellContext* context, const Vec3* point, std::uint32_t cell, float before, float original)
-{
-    if (g_fault) return;
-    auto& frame = *static_cast<VolumeFrame*>(state);
-    if (!std::isfinite(original) || original < 0 || !IsFinite(*point) || cell >= 32768)
-    {
-        Fault("invalid voxel contribution");
-        return;
-    }
-    if (frame.query.generation != g_holes.Generation()) return;
-    float adjusted;
-    if constexpr (DirectHe)
-        adjusted = HoleCache::HeContribution(original, HoleCache::HeFactor(HoleCache::IdentityBullet(*point).position, frame.prepared));
-    else
-    {
-        const auto geometry =
-            frame.geometry ? frame.geometry->Sample(*point, cell) : smoke_effects::PrepareGeometry(*point, frame.prepared);
-        adjusted = smoke_effects::EvaluateGeometry(geometry, *point, original, g_bindings.bullets.pointDensity, frame.volume);
-    }
-    if (!std::isfinite(adjusted) || adjusted < 0)
-    {
-        Fault("invalid adjusted density");
-        return;
-    }
-    *context->sum = before + adjusted;
+    return HoleCache::ForSmokeView(*query.effects, key, startTime, query.now);
 }
 KHook::Return<float> HookedLine(const float* from, const float* to, float* output)
 {
@@ -191,7 +129,7 @@ KHook::Return<float> HookedLine(const float* from, const float* to, float* outpu
         QueryScope foreign(nullptr);
         return g_lineDetour.Continue(from, to, output);
     }
-    // Private output marks this query. The engine receives nullptr.
+    // Strip the private query marker.
     frame->state = QueryFrame::State::Inside;
     const auto result = g_lineDetour.Continue(from, to, static_cast<float*>(nullptr));
     frame->state = QueryFrame::State::Returned;
@@ -199,22 +137,67 @@ KHook::Return<float> HookedLine(const float* from, const float* to, float* outpu
 }
 KHook::Return<void> HookedTraversal(void* volume, const Vec3* from, const Vec3* to, void* container)
 {
-    if (!g_query || g_query->state != QueryFrame::State::Inside || g_fault || static_cast<const void*>(from) != g_query->from ||
-        static_cast<const void*>(to) != g_query->to || BorrowedTraversal::Identity(container) != g_bindings.visitor)
+    if (!g_query || g_query->state != QueryFrame::State::Inside || static_cast<const void*>(from) != g_query->from ||
+        static_cast<const void*>(to) != g_query->to)
         return { KHook::Action::Ignore };
-    auto* context = BorrowedTraversal::Context(container);
-    if (context->volume != volume || !context->closest || *context->closest) return { KHook::Action::Ignore };
-
-    VolumeFrame frame{ *g_query, volume };
+    NativeDensityVisitor visitor;
+    if (!visitor.Bind(container, g_bindings.visitor, volume))
+    {
+        Fault("unexpected density visitor");
+        return { KHook::Action::Ignore };
+    }
+    const QueryFrame& query = *g_query;
     QueryScope scope(nullptr);
-    PrepareVolume(frame);
-    if (g_fault || frame.effects.Empty()) return g_traversalDetour.Continue(volume, from, to, container);
-    // The shared cache is keyed for the full effect set. An HE-only probe always uses direct evaluation.
-    if (!frame.query.heOnly && g_cacheEnabled && g_geometry.ShouldCache(frame.prepared, frame.key, frame.query.now, frame.query.generation))
-        frame.geometry.emplace(g_geometry.Bind(frame.prepared, frame.key, frame.query.now, frame.query.generation));
-    const auto adjust = !frame.geometry && frame.prepared.bullets.empty() ? &AdjustCell<true> : &AdjustCell<>;
-    BorrowedTraversal borrowed(container, context, &frame, adjust);
-    return g_traversalDetour.Continue(volume, from, to, borrowed.Container());
+    const auto traverse = [&](auto& visit) {
+        std::function<bool(const Vec3&, std::uint32_t)> cells = std::ref(visit);
+        return g_traversalDetour.Continue(volume, from, to, &cells);
+    };
+    if (query.sampling == Sampling::NativeHe)
+    {
+        SmokeKey key;
+        const auto effects = VolumeEffects(volume, query, key);
+        if (g_fault || effects.Empty()) return g_traversalDetour.Continue(volume, from, to, container);
+        auto visit = [&](const Vec3& center, std::uint32_t cell) {
+            if (query.generation != g_holes.Generation()) return false;
+            return visitor.AccumulateHe(center, cell, HoleCache::HeFactor(center, effects));
+        };
+        return traverse(visit);
+    }
+    std::optional<smoke_effects::EdgeSampler> grid;
+    HoleCache::SmokeView effects;
+    std::optional<smoke_effects::GeometryCache::View> cache;
+    auto visit = [&](const Vec3& center, std::uint32_t cell) {
+        if (query.generation != g_holes.Generation()) return false;
+        if (!grid)
+        {
+            Vec3 origin;
+            std::memcpy(&origin, static_cast<const char*>(volume) + g_bindings.config.volumeOriginOffset, sizeof(origin));
+            if (!IsFinite(origin))
+            {
+                Fault("invalid smoke origin");
+                return false;
+            }
+            grid.emplace(*from, *to, origin);
+            SmokeKey key;
+            effects = VolumeEffects(volume, query, key);
+            if (g_fault) return false;
+            if (!effects.Empty() && g_cacheEnabled && g_geometry.ShouldCache(effects, key, query.now, query.generation))
+                cache.emplace(g_geometry.Bind(effects, key, query.now, query.generation));
+        }
+        const float sum = visitor.Sum(); // The native sampler borrows this accumulator.
+        visitor.Sum() = sum + grid->Cell(center, cell, [&](Vec3 p, std::uint32_t index) {
+            float density = visitor.Sample(p, index);
+            if (!effects.Empty())
+            {
+                const auto geometry = cache ? cache->Sample(p, index) : smoke_effects::PrepareGeometry(p, effects);
+                density = smoke_effects::EvaluateGeometry(geometry, p, density, g_bindings.bullets.pointDensity, volume);
+            }
+            if (!std::isfinite(density) || density < 0) Fault("invalid voxel density");
+            return density;
+        });
+        return true;
+    };
+    return traverse(visit);
 }
 const HoleCache::Snapshot& EffectsAt(float now, std::uint64_t generation)
 {
@@ -227,71 +210,51 @@ const HoleCache::Snapshot& EffectsAt(float now, std::uint64_t generation)
     }
     return g_effects;
 }
-void RetireIdleLine()
+float QueryDensity(const float* start, const float* end, Sampling sampling, float* raw)
 {
-    if (!MainThread()) return;
-    if (g_fault) ReportFault();
-    if (!g_lineDetour.Enabled() || g_query) return;
-    if (g_fault || !HasActiveSmoke()) return g_lineDetour.Disable();
-    const float now = Now();
-    if (!std::isfinite(now) || EffectsAt(now, g_holes.Generation()).Empty()) g_lineDetour.Disable();
-}
-KHook::Return<void> AfterGameFrame(ISource2Server*, bool, bool, bool)
-{
-    // Remove idle density hooks at frame end.
-    RetireIdleLine();
-    return { KHook::Action::Ignore };
-}
-float QueryDensity(const float* start, const float* end, bool corrected, float* heBaseline = nullptr)
-{
-    if (!MainThread() || !g_ready || g_fault || !start || !end) return std::numeric_limits<float>::quiet_NaN();
-    float from[3], to[3];
-    std::memcpy(from, start, sizeof(from));
-    std::memcpy(to, end, sizeof(to));
-    if (!IsFinite({ from[0], from[1], from[2] }) || !IsFinite({ to[0], to[1], to[2] })) return std::numeric_limits<float>::quiet_NaN();
-    if (!HasActiveSmoke())
+    if (!MainThread() || !Ready() || !start || !end) return std::numeric_limits<float>::quiet_NaN();
+    Vec3 from, to;
+    std::memcpy(&from, start, sizeof(from));
+    std::memcpy(&to, end, sizeof(to));
+    if (!IsFinite(from) || !IsFinite(to)) return std::numeric_limits<float>::quiet_NaN();
+    if (!*g_bindings.smokeListHead)
     {
-        if (heBaseline) *heBaseline = 0.0F;
-        return 0.0F;
+        if (raw) *raw = 0;
+        return 0;
     }
     const float now = Now();
     if (!std::isfinite(now)) return std::numeric_limits<float>::quiet_NaN();
     const auto generation = g_holes.Generation();
     const auto query = [&](QueryFrame* frame) {
         QueryScope scope(frame);
-        const float result = g_bindings.density(from, to, frame ? frame->output : nullptr);
-        return g_fault || (frame && frame->state != QueryFrame::State::Returned) || (corrected && generation != g_holes.Generation()) ||
+        const float result = g_bindings.density(&from.x, &to.x, frame ? frame->output : nullptr);
+        return g_fault || generation != g_holes.Generation() || (frame && frame->state != QueryFrame::State::Returned) ||
                        !std::isfinite(result) || result < 0.0F
                    ? std::numeric_limits<float>::quiet_NaN()
                    : result;
     };
-    if (corrected)
+    if (raw)
     {
-        const auto& effects = EffectsAt(now, generation);
-        HoleCache::PreparedView candidates = effects;
-        if (heBaseline) candidates.bullets = {};
-        if (!candidates.Empty() && HoleCache::MayAffectRay({ from[0], from[1], from[2] }, { to[0], to[1], to[2] }, candidates))
-        {
-            if (heBaseline)
-            {
-                *heBaseline = query(nullptr);
-                if (!std::isfinite(*heBaseline) || *heBaseline == 0) return *heBaseline;
-            }
-            if (!g_lineDetour.EnsureEnabled())
-            {
-                Fault("failed to register density hook");
-                return std::numeric_limits<float>::quiet_NaN();
-            }
-            QueryFrame frame{ effects, now, generation, from, to, heBaseline != nullptr };
-            if (frame.heOnly) frame.effects.bulletCount = 0;
-            return query(&frame);
-        }
+        *raw = query(nullptr);
+        if (!std::isfinite(*raw) || (sampling == Sampling::NativeHe && *raw == 0)) return *raw;
     }
-    const float native = query(nullptr);
-    if (heBaseline) *heBaseline = native;
-    return native;
+    const auto& effects = EffectsAt(now, generation);
+    HoleCache::PreparedView candidates = effects;
+    if (sampling == Sampling::NativeHe) candidates.bullets = {};
+    std::optional<HoleCache::Snapshot> snapshot;
+    if (HoleCache::MayAffectRay(from, to, candidates))
+    {
+        snapshot.emplace(effects);
+        snapshot->bulletCount = candidates.bullets.size();
+    }
+    else if (sampling == Sampling::NativeHe) return *raw;
+    QueryFrame frame{ snapshot ? &*snapshot : nullptr, now, generation, &from.x, &to.x, sampling };
+    return query(&frame);
 }
 } // namespace
+
+float InterpolatedDensity(const float* from, const float* to, float* raw) { return QueryDensity(from, to, Sampling::Interpolated, raw); }
+float HeOnlyDensity(const float* from, const float* to, float& raw) { return QueryDensity(from, to, Sampling::NativeHe, &raw); }
 
 bool Install(const nlohmann::json& data, const cs2_sdk::modules::ModuleInfo& server, void*& visibilityTarget, char* error, size_t maxLength)
 {
@@ -305,7 +268,7 @@ bool Install(const nlohmann::json& data, const cs2_sdk::modules::ModuleInfo& ser
     g_geometry.Reset();
     if (!smoke_capture::CreateEventHooks() || !g_traversalDetour.Create(g_bindings.traverse, &HookedTraversal) ||
         !g_lineDetour.Create(reinterpret_cast<void*>(g_bindings.density), &HookedLine) || !smoke_capture::CreateSourceHooks() ||
-        !smoke_capture::EnableObservers() || !g_traversalDetour.Enable() || !smoke_capture::EnableHeEmitter())
+        !smoke_capture::EnableObservers() || !g_traversalDetour.Enable() || !g_lineDetour.Enable() || !smoke_capture::EnableHeEmitter())
     {
         Remove();
         if (error && maxLength) std::snprintf(error, maxLength, "failed to install smoke effect hooks");
@@ -315,12 +278,6 @@ bool Install(const nlohmann::json& data, const cs2_sdk::modules::ModuleInfo& ser
     if (smoke_bindings::ResolveBullets(data, server, g_bindings.bullets, g_bulletError, sizeof(g_bulletError)) && !smoke_capture::InstallBulletHooks())
         std::snprintf(g_bulletError, sizeof(g_bulletError), "failed to install pellet hooks");
     if (*g_bulletError) BV_LOG_WARN("Bullet holes unavailable: %s", g_bulletError);
-    auto* game = static_cast<ISource2Server*>(g_SMAPI->GetServerFactory()(INTERFACEVERSION_SERVERGAMEDLL, nullptr));
-    if (!game || !g_frameHook.emplace(&ISource2Server::GameFrame, nullptr, &AfterGameFrame).Attach(game))
-    {
-        g_frameHook.reset();
-        BV_LOG_WARN("GameFrame unavailable; idle density hook stays registered");
-    }
     visibilityTarget = g_bindings.visibility;
     g_ready = true;
     return true;
@@ -328,7 +285,6 @@ bool Install(const nlohmann::json& data, const cs2_sdk::modules::ModuleInfo& ser
 void Remove()
 {
     g_ready = false;
-    g_frameHook.reset();
     smoke_capture::RemoveEventHooks();
     g_lineDetour.Reset();
     g_traversalDetour.Reset();
@@ -340,17 +296,13 @@ void Remove()
     g_geometry.Reset();
 }
 
-float Density(const float* from, const float* to, bool corrected) { return QueryDensity(from, to, corrected); }
-HeDensity CompareHe(const float* from, const float* to)
-{
-    HeDensity sample{};
-    sample.raw = std::numeric_limits<float>::quiet_NaN();
-    sample.withHe = QueryDensity(from, to, true, &sample.raw);
-    return sample;
-}
 bool Ready() { return g_ready && !g_fault; }
 bool ListResolved() { return g_bindings.smokeListHead != nullptr; }
-const char* Status() { return g_fault ? g_fault.load() : g_ready ? "native-voxel" : "unavailable"; }
+const char* Status()
+{
+    if (const char* fault = g_fault.load()) return fault;
+    return g_ready ? "filtered-voxel" : "unavailable";
+}
 std::pair<int, int> ActiveEffectCounts()
 {
     if (!MainThread() || !g_ready) return {};

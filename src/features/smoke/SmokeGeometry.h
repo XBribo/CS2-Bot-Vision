@@ -14,13 +14,13 @@ struct Geometry
 
 inline Geometry PrepareGeometry(Vec3 point, const HoleCache::PreparedView& effects)
 {
-    const auto bullet = effects.bullets.empty() ? HoleCache::IdentityBullet(point) : HoleCache::SampleBullet(point, effects);
-    return { bullet, !effects.he.empty() ? HoleCache::HeFactor(bullet.position, effects) : 1.0F };
+    const auto bullet = HoleCache::SampleBullet(point, effects);
+    return { bullet, HoleCache::HeFactor(bullet.position, effects) };
 }
 
 inline float EvaluateGeometry(const Geometry& geometry, Vec3 cellCenter, float original, HoleCache::Sampler sample, void* volume)
 {
-    return HoleCache::HeContribution(HoleCache::BulletDensity(cellCenter, geometry.bullet, original, sample, volume), geometry.heFactor);
+    return HoleCache::BulletDensity(cellCenter, geometry.bullet, original, sample, volume) * geometry.heFactor;
 }
 
 // Cache keys use smoke handle, effect tick and exact coordinates.

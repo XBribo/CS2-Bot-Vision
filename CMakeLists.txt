@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BotVision VERSION 0.4.0 LANGUAGES CXX)
+project(BotVision VERSION 0.5.0 LANGUAGES CXX)
 
 # -DPLUGIN_VERSION overrides the project version.
 if(NOT DEFINED PLUGIN_VERSION)

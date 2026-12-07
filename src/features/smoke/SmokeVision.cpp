@@ -4,6 +4,7 @@
 
 #include "SmokeVision.h"
 #include "SmokeDensity.h"
+#include "SmokeGrid.h"
 
 #include <cs2_sdk/hooks.h>
 #include "memory.h"
@@ -14,7 +15,6 @@
 #include <tier0/dbg.h>
 #include <entityhandle.h>
 
-#include <algorithm>
 #include <atomic>
 #include <climits>
 #include <cmath>
@@ -70,7 +70,6 @@ constexpr unsigned int kCacheRefreshUses = 1024;
 constexpr unsigned int kInvalidCacheRefreshUses = 32;
 thread_local BotThresholdCacheEntry g_thresholdCache[kCacheSize];
 
-bool BlocksSight(float density, float threshold) { return density > 0.0F && density >= threshold; }
 
 uint64_t MixPointerValue(uintptr_t value)
 {
@@ -200,12 +199,12 @@ KHook::Return<bool> HookedIsVisibleThroughSmoke(void* self, const void* from, co
     if (g_currentPlayerRevealed) return { KHook::Action::Supersede, true };
 
     if (!IsVolumeMode()) return { KHook::Action::Ignore };
-    const float density = smoke_density::Density(static_cast<const float*>(from), static_cast<const float*>(to), true);
-    if (!std::isfinite(density)) return { KHook::Action::Ignore };
     int thresholdMilli = g_densityThresholdMilli.load(std::memory_order_relaxed);
     if (g_currentBotThresholdMilli != kDefaultThreshold) thresholdMilli = g_currentBotThresholdMilli;
     const float threshold = thresholdMilli * 0.001F;
-    const bool blocked = BlocksSight(density, threshold);
+    const float density = smoke_density::InterpolatedDensity(static_cast<const float*>(from), static_cast<const float*>(to));
+    if (!std::isfinite(density)) return { KHook::Action::Ignore };
+    const bool blocked = smoke_effects::BlocksSight(density, threshold);
     if (blocked) g_blockedCount.fetch_add(1, std::memory_order_relaxed);
     return { KHook::Action::Supersede, !blocked };
 }
@@ -367,38 +366,4 @@ unsigned int GetRevealHandle(int slot)
 
 bool IsVisiblePlayerHooked() { return g_visiblePlayerHook.Active(); }
 
-int TestLos(float fromX, float fromY, float fromZ, float toX, float toY, float toZ, char* buffer, size_t bufferLength)
-{
-    if (!buffer || !bufferLength) return 0;
-    size_t written = 0;
-    auto append = [&](const char* format, auto... args) {
-        const size_t remaining = bufferLength - written;
-        const int needed = std::snprintf(buffer + written, remaining, format, args...);
-        if (needed < 0)
-        {
-            buffer[written] = '\0';
-            return false;
-        }
-        written += std::min(static_cast<size_t>(needed), remaining - 1);
-        return static_cast<size_t>(needed) < remaining;
-    };
-
-    if (!append("from=(%.1f,%.1f,%.1f) to=(%.1f,%.1f,%.1f)\n", fromX, fromY, fromZ, toX, toY, toZ)) return static_cast<int>(written);
-
-    if (smoke_density::Ready())
-    {
-        const float from[]{ fromX, fromY, fromZ }, to[]{ toX, toY, toZ };
-        const float raw = smoke_density::Density(from, to, false), adjusted = smoke_density::Density(from, to, true);
-        if (std::isfinite(raw) && std::isfinite(adjusted))
-        {
-            const float threshold = GetDensityThreshold();
-            const auto [he, bullets] = smoke_density::ActiveEffectCounts();
-            append("raw=%.4f adjusted=%.4f threshold=%.4f raw_blocked=%d blocked=%d he=%d bullets=%d\n", raw, adjusted, threshold,
-                   BlocksSight(raw, threshold), BlocksSight(adjusted, threshold), he, bullets);
-            return static_cast<int>(written);
-        }
-    }
-    append("query unavailable (model=%s)\n", smoke_density::Status());
-    return static_cast<int>(written);
-}
 } // namespace cs2bv::smoke_vision

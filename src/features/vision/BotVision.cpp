@@ -6,6 +6,7 @@
 
 #include "features/smoke/SmokeVision.h"
 #include "features/smoke/SmokeDensity.h"
+#include "features/smoke/SmokeGrid.h"
 #include "memory.h"
 #include <cs2_sdk/schema.h>
 #include "plugin.h"
@@ -15,6 +16,7 @@
 #include <tier0/dbg.h>
 
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -69,9 +71,13 @@ int64_t GetBlockedCount() { return smoke_vision::GetBlockedCount(); }
 
 const char* GetAutoListStatus() { return smoke_vision::GetAutoListStatus(); }
 
-int TestLos(float fromX, float fromY, float fromZ, float toX, float toY, float toZ, char* buffer, size_t bufferLength)
+std::optional<LosResult> TestLos(const float* from, const float* to, bool heOnly)
 {
-    return smoke_vision::TestLos(fromX, fromY, fromZ, toX, toY, toZ, buffer, bufferLength);
+    float raw;
+    const float density = heOnly ? smoke_density::HeOnlyDensity(from, to, raw) : smoke_density::InterpolatedDensity(from, to, &raw);
+    if (!std::isfinite(density)) return std::nullopt;
+    const float threshold = GetDensityThreshold();
+    return LosResult{ raw, density, threshold, smoke_effects::BlocksSight(density, threshold) };
 }
 
 void SetSmokeMode(int mode) { smoke_vision::SetMode(mode); }

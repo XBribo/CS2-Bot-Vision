@@ -4,7 +4,7 @@
     },
     "smoke": {
         "mode": 0,
-        "density_threshold": 0.23
+        "density_threshold": 0.22
     },
     "bullet_holes": {
         "enabled": true

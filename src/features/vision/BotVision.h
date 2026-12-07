@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -25,8 +26,12 @@ int64_t GetHitCount();
 int64_t GetBlockedCount();
 const char* GetAutoListStatus();
 
-// Returns bytes written, excluding the terminating NUL.
-int TestLos(float fromX, float fromY, float fromZ, float toX, float toY, float toZ, char* buffer, size_t bufferLength);
+struct LosResult
+{
+    float raw, density, threshold;
+    bool blocked;
+};
+std::optional<LosResult> TestLos(const float* from, const float* to, bool heOnly);
 void SetSmokeMode(int mode);
 int GetSmokeMode();
 void SetDensityThreshold(float value);

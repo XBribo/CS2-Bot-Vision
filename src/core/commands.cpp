@@ -1,6 +1,5 @@
 #include "commands.h"
 #include "config.h"
-#include "features/smoke/SmokeDensity.h"
 #include "features/vision/BotVision.h"
 
 #include <tier0/dbg.h>
@@ -161,18 +160,10 @@ CON_COMMAND_F(bv_test_los, // NOLINT(misc-use-anonymous-namespace,bugprone-throw
         coordinates[1] = eye.y;
         coordinates[2] = eye.z;
     }
-    if (heOnly)
-    {
-        const auto sample = cs2bv::smoke_density::CompareHe(coordinates, coordinates + 3);
-        if (std::isfinite(sample.raw) && std::isfinite(sample.withHe))
-            PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", sample.raw, sample.withHe, sample.raw - sample.withHe);
-        else
-            PrintToCaller(context, "query unavailable (model=%s)\n", cs2bv::smoke_density::Status());
-        return;
-    }
-    char buf[1024];
-    bot_vision::TestLos(coordinates[0], coordinates[1], coordinates[2], coordinates[3], coordinates[4], coordinates[5], buf, sizeof(buf));
-    PrintToCaller(context, "%s", buf);
+    const auto result = bot_vision::TestLos(coordinates, coordinates + 3, heOnly);
+    if (!result) PrintToCaller(context, "smoke unavailable\n");
+    else if (heOnly) PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", result->raw, result->density, result->raw - result->density);
+    else PrintToCaller(context, "blocked=%d density=%.4f raw=%.4f threshold=%.3f\n", result->blocked, result->density, result->raw, result->threshold);
 }
 
 CON_COMMAND_F(bv_smoke_mode, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
