@@ -8,7 +8,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square" alt="License"></a>
 </p>
 
-[Quick Start](#quick-start) · [Configuration](#configuration) · [Commands](#commands) · [Developer Guide](TECH.md)
+[Docs](https://xbribo.github.io/docs/vision/) · [Quick Start](#quick-start) · [Configuration](#configuration) · [Commands](#commands)
 
 </div>
 
@@ -40,7 +40,7 @@ Edit [`addons/BotVision/config.json`](configs/addons/BotVision/config.json) unde
 
 ## Commands
 
-- `bv_test_los [fromX fromY fromZ] x y z [he]`: measure smoke between two points. Living players can omit the start point to measure from their viewpoint. Append `he` to see how much smoke an HE removed. [Reading the output](TECH.md#reading-a-smoke-query)
+- `bv_test_los [fromX fromY fromZ] x y z [he]`: measure smoke between two points. Living players can omit the start point to measure from their viewpoint. Append `he` to see how much smoke an HE removed. [Reading the output](https://xbribo.github.io/docs/vision/smoke.html#read-a-query)
 - `bv_bot_density [slot [value]]`: list or set per-bot thresholds. Use `-1` to restore the global threshold for a slot.
 - `bv_reveal add <slot>`: let bots see this player through smoke. Use `bv_reveal remove <slot>` to undo it, `bv_reveal list` to see who's revealed, or `bv_reveal clear` to reset the list.
 
