@@ -9,35 +9,15 @@
 #include "features/smoke/SmokeGrid.h"
 #include <cs2_sdk/schema.h>
 #include "plugin.h"
-#include <cs2_sdk/memory_module.h>
-
-#include <nlohmann/json.hpp>
-#include <tier0/dbg.h>
 
 #include <cmath>
-#include <cstdio>
-#include <string>
 
 namespace cs2bv::bot_vision {
-bool Install(const std::string& gamedataPath, char* error, size_t maxLength)
+bool Install(char* error, size_t maxLength)
 {
-    nlohmann::json gamedata;
-    if (!cs2_sdk::gameconfig::LoadGamedata(gamedataPath.c_str(), gamedata, error, maxLength)) return false;
-
-    config::LoadStartupConfig(gamedataPath);
-
-    cs2_sdk::modules::Initialize();
-    if (!cs2_sdk::modules::server || !cs2_sdk::modules::server->Code())
-    {
-        if (error && maxLength > 0)
-        {
-            std::snprintf(error, maxLength, "Server module unavailable: %s",
-                          cs2_sdk::modules::server ? cs2_sdk::modules::server->Path() : "");
-        }
-        return false;
-    }
-
-    const cs2_sdk::modules::ModuleInfo& serverModule = cs2_sdk::modules::server->Code();
+    const auto gamedata = cs2_sdk::gameconfig::LoadServerGamedata(error, maxLength);
+    if (!gamedata) return false;
+    config::LoadStartupConfig(gamedata->path);
 
     char schemaError[128]{};
     if (!cs2_sdk::schema::Init(g_schemaSystem, schemaError, sizeof(schemaError)))
@@ -45,7 +25,7 @@ bool Install(const std::string& gamedataPath, char* error, size_t maxLength)
         BV_LOG_WARN("Schema features disabled: %s", schemaError);
     }
 
-    return smoke_vision::Install(gamedata, serverModule, error, maxLength);
+    return smoke_vision::Install(gamedata->data, gamedata->serverCode, error, maxLength);
 }
 
 void Remove() { smoke_vision::Remove(); }

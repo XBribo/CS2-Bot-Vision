@@ -2,10 +2,9 @@
 
 #include <cstddef>
 #include <optional>
-#include <string>
 
 namespace cs2bv::bot_vision {
-bool Install(const std::string& gamedataPath, char* error = nullptr, size_t maxLength = 0);
+bool Install(char* error = nullptr, size_t maxLength = 0);
 void Remove();
 
 struct LosResult

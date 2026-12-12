@@ -4,7 +4,6 @@
 #include <ISmmPluginExt.h>
 
 #include <cstdio>
-#include <string>
 
 #include <engine2/ivengineserver2.h>
 #include <engine2/isource2server.h>
@@ -17,7 +16,6 @@
 #include "features/vision/BotVision.h"
 #include "core/commands.h"
 #include "core/game_time.h"
-#include <cs2_sdk/gameconfig.h>
 #include <cs2_sdk/schema.h>
 #include "utils/memory.h"
 
@@ -80,9 +78,7 @@ bool BotVisionPlugin::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxle
         return fail(detail);
     }
 
-    const std::string gamedataPath = cs2_sdk::gameconfig::ComputePath();
-    if (gamedataPath.empty()) return fail("Gamedata path unavailable");
-    if (!bot_vision::Install(gamedataPath, detail, sizeof(detail))) return fail(detail);
+    if (!bot_vision::Install(detail, sizeof(detail))) return fail(detail);
 
     ConVar_Register(FCVAR_RELEASE | FCVAR_GAMEDLL | FCVAR_CLIENT_CAN_EXECUTE);
     BV_LOG_INFO("Loaded %s", GetVersion());

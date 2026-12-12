@@ -1,5 +1,0 @@
-"Metamod Plugin"
-{
-    "alias" "BotVision"
-    "file"  "@BOT_VISION_VDF_FILE@"
-}
