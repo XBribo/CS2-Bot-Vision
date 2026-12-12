@@ -1,5 +1,5 @@
 #include "SmokeCapture.h"
-#include "Detour.h"
+#include <cs2_sdk/hooks.h>
 #include "SmokeSources.h"
 #include "utils/memory.h"
 #include <algorithm>
@@ -14,7 +14,7 @@
 
 namespace cs2bv::smoke_capture {
 namespace {
-using smoke_density::Detour;
+using cs2_sdk::hooks::StagedHook;
 using smoke_effects::HoleCache;
 using smoke_effects::IsFinite;
 using smoke_effects::SmokeKey;
@@ -61,13 +61,13 @@ const smoke_bindings::Bindings* g_bindings = nullptr;
 Runtime g_runtime{};
 HoleCache g_holes;
 std::atomic<bool> g_bulletsEnabled{ true };
-Detour<HeDetonate> g_heDetour;
-Detour<GrenadeDestructor> g_destructorDetour;
-Detour<PublishEffect> g_publishDetour;
-Detour<PelletTrace> g_pelletDetour;
-Detour<PelletResult> g_resultDetour;
-Detour<InitializeSmoke> g_initializeDetour;
-Detour<ReadySmoke> g_readyDetour;
+StagedHook<HeDetonate> g_heDetour;
+StagedHook<GrenadeDestructor> g_destructorDetour;
+StagedHook<PublishEffect> g_publishDetour;
+StagedHook<PelletTrace> g_pelletDetour;
+StagedHook<PelletResult> g_resultDetour;
+StagedHook<InitializeSmoke> g_initializeDetour;
+StagedHook<ReadySmoke> g_readyDetour;
 struct InitialSources
 {
     void* entity;
@@ -397,8 +397,8 @@ KHook::Return<std::int64_t> HookedPelletTrace(std::int64_t a1,
 
 void RemoveBulletHooks()
 {
-    g_pelletDetour.Reset();
-    g_resultDetour.Reset();
+    g_pelletDetour.Remove();
+    g_resultDetour.Remove();
 }
 
 } // namespace
@@ -411,14 +411,13 @@ void Initialize(const smoke_bindings::Bindings& bindings, Runtime runtime)
 }
 bool CreateEventHooks()
 {
-    return g_destructorDetour.Create(g_bindings->destructor, &HookedGrenadeDestructor) &&
-           g_heDetour.Create(g_bindings->heDetonate, &HookedHeDetonate) &&
-           g_publishDetour.Create(g_bindings->publish, &HookedPublish);
+    return g_destructorDetour.Prepare(g_bindings->destructor, &HookedGrenadeDestructor) &&
+           g_heDetour.Prepare(g_bindings->heDetonate, &HookedHeDetonate) && g_publishDetour.Prepare(g_bindings->publish, &HookedPublish);
 }
 bool CreateSourceHooks()
 {
-    return g_initializeDetour.Create(g_bindings->initialize, &HookedInitializeSmoke) &&
-           g_readyDetour.Create(g_bindings->ready, &HookedReady);
+    return g_initializeDetour.Prepare(g_bindings->initialize, &HookedInitializeSmoke) &&
+           g_readyDetour.Prepare(g_bindings->ready, &HookedReady);
 }
 bool EnableObservers()
 {
@@ -428,7 +427,7 @@ bool EnableHeEmitter() { return g_heDetour.Enable(); }
 bool InstallBulletHooks()
 {
     const auto& bullets = g_bindings->bullets;
-    if (g_resultDetour.Create(bullets.pelletResult, &HookedResult) && g_pelletDetour.Create(bullets.pelletTrace, &HookedPelletTrace) &&
+    if (g_resultDetour.Prepare(bullets.pelletResult, &HookedResult) && g_pelletDetour.Prepare(bullets.pelletTrace, &HookedPelletTrace) &&
         g_resultDetour.Enable() && g_pelletDetour.Enable())
         return true;
     RemoveBulletHooks();
@@ -437,14 +436,14 @@ bool InstallBulletHooks()
 void RemoveEventHooks()
 {
     RemoveBulletHooks();
-    g_heDetour.Reset();
-    g_destructorDetour.Reset();
-    g_publishDetour.Reset();
+    g_heDetour.Remove();
+    g_destructorDetour.Remove();
+    g_publishDetour.Remove();
 }
 void RemoveSourceHooks()
 {
-    g_readyDetour.Reset();
-    g_initializeDetour.Reset();
+    g_readyDetour.Remove();
+    g_initializeDetour.Remove();
 }
 void Clear()
 {
@@ -461,5 +460,5 @@ void ResetEffects(bool clearSources)
 }
 const HoleCache& Effects() { return g_holes; }
 void EnableBullets(bool enabled) { g_bulletsEnabled = enabled; }
-bool BulletsEnabled() { return g_pelletDetour.Enabled() && g_bulletsEnabled.load(); }
+bool BulletsEnabled() { return g_pelletDetour.Active() && g_bulletsEnabled.load(); }
 } // namespace cs2bv::smoke_capture

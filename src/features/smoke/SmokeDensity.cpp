@@ -1,7 +1,7 @@
 #include "SmokeDensity.h"
 #include "SmokeCapture.h"
 #include "SmokeBindings.h"
-#include "Detour.h"
+#include <cs2_sdk/hooks.h>
 #include "SmokeTraversal.h"
 #include "SmokeGeometry.h"
 #include "SmokeGrid.h"
@@ -22,15 +22,16 @@
 
 namespace cs2bv::smoke_density {
 namespace {
+using cs2_sdk::hooks::StagedHook;
 using smoke_bindings::GetSmokeDensityInLine;
-using smoke_effects::NativeDensityVisitor;
 using smoke_effects::HoleCache;
 using smoke_effects::IsFinite;
+using smoke_effects::NativeDensityVisitor;
 using smoke_effects::SmokeKey;
 using smoke_effects::Traversal;
 using smoke_effects::Vec3;
-Detour<Traversal> g_traversalDetour;
-Detour<GetSmokeDensityInLine> g_lineDetour;
+StagedHook<Traversal> g_traversalDetour;
+StagedHook<GetSmokeDensityInLine> g_lineDetour;
 smoke_bindings::Bindings g_bindings;
 const void* g_clockOwner = nullptr;
 float g_lastTime = -1;
@@ -266,8 +267,8 @@ bool Install(const nlohmann::json& data, const cs2_sdk::modules::ModuleInfo& ser
     g_faultReported = false;
     smoke_capture::Initialize(g_bindings, { &MainThread, &HasFault, &Fault, &ReadClock });
     g_geometry.Reset();
-    if (!smoke_capture::CreateEventHooks() || !g_traversalDetour.Create(g_bindings.traverse, &HookedTraversal) ||
-        !g_lineDetour.Create(reinterpret_cast<void*>(g_bindings.density), &HookedLine) || !smoke_capture::CreateSourceHooks() ||
+    if (!smoke_capture::CreateEventHooks() || !g_traversalDetour.Prepare(g_bindings.traverse, &HookedTraversal) ||
+        !g_lineDetour.Prepare(reinterpret_cast<void*>(g_bindings.density), &HookedLine) || !smoke_capture::CreateSourceHooks() ||
         !smoke_capture::EnableObservers() || !g_traversalDetour.Enable() || !g_lineDetour.Enable() || !smoke_capture::EnableHeEmitter())
     {
         Remove();
@@ -286,8 +287,8 @@ void Remove()
 {
     g_ready = false;
     smoke_capture::RemoveEventHooks();
-    g_lineDetour.Reset();
-    g_traversalDetour.Reset();
+    g_lineDetour.Remove();
+    g_traversalDetour.Remove();
     smoke_capture::RemoveSourceHooks();
     g_bindings = {};
     g_clockOwner = nullptr;
