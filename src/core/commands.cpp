@@ -25,6 +25,13 @@ namespace smoke_density = cs2bv::smoke_density;
 using cs2bv::commands::PrintToCaller;
 
 namespace {
+const char* BotDensityIssue()
+{
+    if (!smoke_vision::IsVisiblePosHooked()) return "IsVisiblePos unavailable";
+    if (!smoke_vision::IsVolumeMode()) return "native smoke mode";
+    return smoke_density::Ready() ? nullptr : smoke_density::Status();
+}
+
 bool CanModify(const CCommandContext& context)
 {
     if (!cs2bv::config::AreCommandsServerOnly() || !context.GetPlayerSlot().IsValid()) return true;
@@ -115,6 +122,9 @@ CON_COMMAND_F(bv_status, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
                   smoke_density::ListResolved() ? "resolved" : "unavailable", smoke_density::GeometryCacheEnabled(),
                   static_cast<unsigned long long>(smoke_density::CacheHits()),
                   static_cast<unsigned long long>(smoke_density::CacheMisses()), cs2bv::memory::Diagnostics());
+    const auto* issue = BotDensityIssue();
+    PrintToCaller(context, "  bot_density=%s reveal=%s\n", issue ? issue : "active",
+                  smoke_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
     if (const char* reason = smoke_density::BulletError()) PrintToCaller(context, "  bullet holes unavailable: %s\n", reason);
 }
 
@@ -215,13 +225,10 @@ CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-th
               "Negative d clears back to global. No args lists all set slots.",
               FCVAR_NONE)
 {
+    const auto* issue = BotDensityIssue();
+    if (issue) PrintToCaller(context, "bot_density inactive: %s\n", issue);
     if (args.ArgC() < 2)
     {
-        if (!smoke_vision::IsVisiblePosHooked())
-        {
-            PrintToCaller(context, "IsVisiblePos unavailable.\n");
-            return;
-        }
         PrintToCaller(context,
                       "bot_density: global=%.3f lastSlot=%d\n"
                       "  calls=%lld controller=0x%X pawn=0x%llX\n",
@@ -248,7 +255,12 @@ CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-th
         float threshold = 0.0F;
         if (!CanModify(context)) return;
         if (!ReadDensity(context, args.Arg(2), threshold, true)) return;
-        smoke_vision::SetBotDensityThreshold(slot, threshold);
+        if (issue && threshold >= 0) return;
+        if (!smoke_vision::SetBotDensityThreshold(slot, threshold))
+        {
+            PrintToCaller(context, "No active controller in slot %d.\n", slot);
+            return;
+        }
     }
     const float threshold = smoke_vision::GetBotDensityThreshold(slot);
     if (threshold < 0.0F) PrintToCaller(context, "slot %d density=default (%.3f)\n", slot, smoke_vision::GetDensityThreshold());
@@ -298,8 +310,11 @@ CON_COMMAND_F(bv_reveal, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
 
     if (add)
     {
-        smoke_vision::AddRevealSlot(slot);
-        PrintToCaller(context, "reveal: slot=%d added (hook=%s)\n", slot, smoke_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
+        if (!smoke_vision::IsVisiblePlayerHooked()) PrintToCaller(context, "reveal: IsVisiblePlayer unavailable.\n");
+        else if (!smoke_vision::AddRevealSlot(slot))
+            PrintToCaller(context, "No active controller in slot %d.\n", slot);
+        else
+            PrintToCaller(context, "reveal: slot=%d added\n", slot);
     }
     else
     {

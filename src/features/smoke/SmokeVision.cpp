@@ -5,6 +5,11 @@
 #include "SmokeVision.h"
 #include "SmokeDensity.h"
 #include "SmokeGrid.h"
+#include "core/commands.h"
+#include "plugin.h"
+
+#include <engine2/isource2server.h>
+#include <game/entitynetworkable.h>
 
 #include <cs2_sdk/hooks.h>
 #include "memory.h"
@@ -41,10 +46,13 @@ std::atomic<int> g_densityThresholdMilli{ 230 };
 
 int g_controllerHandleOffset = -1;
 int g_playerInBotOffset = -1;
-std::atomic<int> g_botThresholdMilli[kMaxBots];
+struct BotThreshold
+{
+    uint32_t controller = 0;
+    int milli = kDefaultThreshold;
+};
+std::atomic<BotThreshold> g_thresholds[kMaxBots];
 std::atomic<int> g_botThresholdOverrideCount{ 0 };
-std::atomic<unsigned int> g_cacheGeneration{ 1 };
-thread_local int g_currentBotThresholdMilli = kDefaultThreshold;
 std::atomic<int> g_lastBotSlot{ -1 };
 std::atomic<int64_t> g_isVisiblePosCalls{ 0 };
 std::atomic<unsigned int> g_lastControllerHandle{ 0 };
@@ -52,32 +60,20 @@ std::atomic<uint64_t> g_lastPawnPointer{ 0 };
 std::atomic<uint64_t> g_revealMask{ 0 };
 std::atomic<unsigned int> g_revealHandles[kMaxBots];
 thread_local bool g_currentPlayerRevealed = false;
-thread_local std::vector<int> g_thresholdFrames;
+thread_local std::vector<int64_t> g_botFrames;
 thread_local std::vector<bool> g_revealFrames;
 
-struct BotThresholdCacheEntry
+ISource2Server* g_server = nullptr;
+
+KHook::Return<void> OnDisconnect(ISource2GameClients*, CPlayerSlot slot, ENetworkDisconnectionReason, const char*, uint64, const char*)
 {
-    int64_t bot = 0;
-    int thresholdMilli = kDefaultThreshold;
-    unsigned int usesRemaining = 0;
-    unsigned int generation = 0;
-};
-
-constexpr size_t kCacheSize = 256;
-constexpr size_t kCacheProbeCount = 4;
-constexpr unsigned int kCacheRefreshUses = 1024;
-constexpr unsigned int kInvalidCacheRefreshUses = 32;
-thread_local BotThresholdCacheEntry g_thresholdCache[kCacheSize];
-
-
-uint64_t MixPointerValue(uintptr_t value)
-{
-    auto key = static_cast<uint64_t>(value);
-    key ^= key >> 33;
-    key *= 0xff51afd7ed558ccdULL;
-    key ^= key >> 33;
-    return key;
+    SetBotDensityThreshold(slot.Get(), -1);
+    RemoveRevealSlot(slot.Get());
+    return { KHook::Action::Ignore };
 }
+
+cs2_sdk::hooks::CheckedVirtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char*, uint64, const char*>
+    g_disconnect(&ISource2GameClients::ClientDisconnect, &OnDisconnect, nullptr);
 
 int SlotFromController(uint32_t handle)
 {
@@ -86,21 +82,32 @@ int SlotFromController(uint32_t handle)
     return slot >= 0 && slot < kMaxBots ? slot : -1;
 }
 
-int BotSlotFromBot(int64_t bot)
+uint32_t CurrentController(int slot)
+{
+    if (!g_server || !commands::g_gameClients->IsPlayerSlotOccupied(CPlayerSlot(slot))) return 0;
+    Entity2Networkable_t controller{};
+    if (!g_server->GetEntity2Networkable(CEntityIndex(slot + 1), &controller) || !controller.m_pEntity) return 0;
+    const auto handle = controller.m_pEntity->GetRefEHandle().ToInt();
+    return SlotFromController(handle) == slot ? handle : 0;
+}
+
+int ThresholdFromBot(int64_t bot)
 {
     int64_t pawn = 0;
     const void* botAddress = reinterpret_cast<const void*>(bot); // NOLINT(performance-no-int-to-ptr)
-    if (!memory::Read(botAddress, g_playerInBotOffset, pawn, memory::FailureDomain::Bot)) return -1;
+    if (!memory::Read(botAddress, g_playerInBotOffset, pawn, memory::FailureDomain::Bot)) return kDefaultThreshold;
     g_lastPawnPointer.store(static_cast<uint64_t>(pawn), std::memory_order_relaxed);
-    if (!pawn) return -1;
+    if (!pawn) return kDefaultThreshold;
 
     uint32_t handle = 0;
     const void* pawnAddress = reinterpret_cast<const void*>(pawn); // NOLINT(performance-no-int-to-ptr)
-    if (!memory::Read(pawnAddress, g_controllerHandleOffset, handle, memory::FailureDomain::Bot)) return -1;
+    if (!memory::Read(pawnAddress, g_controllerHandleOffset, handle, memory::FailureDomain::Bot)) return kDefaultThreshold;
     g_lastControllerHandle.store(handle, std::memory_order_relaxed);
     const int slot = SlotFromController(handle);
-    if (slot >= 0) g_lastBotSlot.store(slot, std::memory_order_relaxed);
-    return slot;
+    if (slot < 0) return kDefaultThreshold;
+    g_lastBotSlot.store(slot, std::memory_order_relaxed);
+    const auto threshold = g_thresholds[slot].load(std::memory_order_relaxed);
+    return threshold.controller == handle ? threshold.milli : kDefaultThreshold;
 }
 
 bool IsRevealedPlayer(void* player, uint64_t revealMask)
@@ -112,68 +119,19 @@ bool IsRevealedPlayer(void* player, uint64_t revealMask)
     const int slot = SlotFromController(handle);
     if (slot < 0 || (revealMask & (1ULL << slot)) == 0) return false;
 
-    unsigned int expectedHandle = g_revealHandles[slot].load(std::memory_order_relaxed);
-    if (expectedHandle == 0U)
-    {
-        g_revealHandles[slot].compare_exchange_strong(expectedHandle, handle, std::memory_order_relaxed);
-        expectedHandle = g_revealHandles[slot].load(std::memory_order_relaxed);
-    }
-    return expectedHandle == handle;
-}
-
-size_t BotThresholdCacheIndex(int64_t bot) { return static_cast<size_t>(MixPointerValue(static_cast<uintptr_t>(bot))) & (kCacheSize - 1); }
-
-int CachedThresholdFromBot(int64_t bot)
-{
-    if (!bot) return kDefaultThreshold;
-
-    const unsigned int generation = g_cacheGeneration.load(std::memory_order_relaxed);
-    const size_t startIndex = BotThresholdCacheIndex(bot);
-    BotThresholdCacheEntry* replacement = &g_thresholdCache[startIndex];
-    for (size_t probe = 0; probe < kCacheProbeCount; ++probe)
-    {
-        BotThresholdCacheEntry& entry = g_thresholdCache[(startIndex + probe) & (kCacheSize - 1)];
-        if (entry.bot == bot && entry.generation == generation)
-        {
-            if (entry.usesRemaining > 0)
-            {
-                --entry.usesRemaining;
-                return entry.thresholdMilli;
-            }
-            replacement = &entry;
-            break;
-        }
-        if (entry.generation != generation || entry.bot == 0)
-        {
-            replacement = &entry;
-            break;
-        }
-        if (entry.usesRemaining < replacement->usesRemaining) replacement = &entry;
-    }
-
-    const int slot = BotSlotFromBot(bot);
-    const int threshold = slot >= 0 ? g_botThresholdMilli[slot].load(std::memory_order_relaxed) : kDefaultThreshold;
-    replacement->bot = bot;
-    replacement->thresholdMilli = threshold;
-    replacement->usesRemaining = slot >= 0 ? kCacheRefreshUses : kInvalidCacheRefreshUses;
-    replacement->generation = generation;
-    return threshold;
+    return g_revealHandles[slot].load(std::memory_order_relaxed) == handle;
 }
 
 KHook::Return<int64_t> HookedIsVisiblePos(int64_t self, int64_t, char, void*) noexcept
 {
     g_isVisiblePosCalls.fetch_add(1, std::memory_order_relaxed);
-    g_thresholdFrames.push_back(g_currentBotThresholdMilli);
-    g_currentBotThresholdMilli = IsVolumeMode() && g_botThresholdOverrideCount.load(std::memory_order_relaxed) != 0
-                                     ? CachedThresholdFromBot(self)
-                                     : kDefaultThreshold;
+    g_botFrames.push_back(self);
     return { KHook::Action::Ignore };
 }
 
 KHook::Return<int64_t> IsVisiblePosPost(int64_t, int64_t, char, void*) noexcept
 {
-    g_currentBotThresholdMilli = g_thresholdFrames.back();
-    g_thresholdFrames.pop_back();
+    g_botFrames.pop_back();
     return { KHook::Action::Ignore };
 }
 
@@ -198,12 +156,12 @@ KHook::Return<bool> HookedIsVisibleThroughSmoke(void* self, const void* from, co
     if (g_currentPlayerRevealed) return { KHook::Action::Supersede, true };
 
     if (!IsVolumeMode()) return { KHook::Action::Ignore };
-    int thresholdMilli = g_densityThresholdMilli.load(std::memory_order_relaxed);
-    if (g_currentBotThresholdMilli != kDefaultThreshold) thresholdMilli = g_currentBotThresholdMilli;
-    const float threshold = thresholdMilli * 0.001F;
     const float density = smoke_density::InterpolatedDensity(static_cast<const float*>(from), static_cast<const float*>(to));
     if (!std::isfinite(density)) return { KHook::Action::Ignore };
-    const bool blocked = smoke_effects::BlocksSight(density, threshold);
+    int threshold = kDefaultThreshold;
+    if (density > 0 && !g_botFrames.empty() && g_botThresholdOverrideCount.load(std::memory_order_relaxed))
+        threshold = ThresholdFromBot(g_botFrames.back());
+    const bool blocked = smoke_effects::BlocksSight(density, threshold == kDefaultThreshold ? GetDensityThreshold() : threshold * 0.001F);
     if (blocked) g_blockedCount.fetch_add(1, std::memory_order_relaxed);
     return { KHook::Action::Supersede, !blocked };
 }
@@ -212,15 +170,7 @@ KHook::Return<bool> HookedIsVisibleThroughSmoke(void* self, const void* from, co
 
 bool Install(const nlohmann::json& gamedata, const cs2_sdk::modules::ModuleInfo& serverModule, char* error, size_t maxLength)
 {
-    for (int slot = 0; slot < kMaxBots; ++slot)
-    {
-        g_botThresholdMilli[slot].store(kDefaultThreshold, std::memory_order_relaxed);
-        g_revealHandles[slot].store(0, std::memory_order_relaxed);
-    }
-    g_botThresholdOverrideCount.store(0, std::memory_order_relaxed);
-    g_cacheGeneration.fetch_add(1, std::memory_order_relaxed);
-    g_revealMask.store(0, std::memory_order_relaxed);
-
+    ResetSlots();
     const cs2_sdk::schema::FieldBinding fields[] = {
         { &g_controllerHandleOffset, "CBasePlayerPawn", "m_hController" },
         { &g_playerInBotOffset, "CBot", "m_pPlayer" },
@@ -241,6 +191,13 @@ bool Install(const nlohmann::json& gamedata, const cs2_sdk::modules::ModuleInfo&
         return false;
     }
 
+    auto* server = static_cast<ISource2Server*>(g_SMAPI->GetServerFactory()(INTERFACEVERSION_SERVERGAMEDLL, nullptr));
+    if (!server || !g_disconnect.AddChecked(commands::g_gameClients))
+    {
+        BV_LOG_WARN("Per-player smoke settings disabled: controller tracking unavailable");
+        return true;
+    }
+    g_server = server;
     const auto installOptional = [&](bool fieldsReady, const char* name, auto& hook, auto pre, auto post) {
         char detail[256]{};
         const char* reason = "missing schema offset";
@@ -265,6 +222,8 @@ bool Install(const nlohmann::json& gamedata, const cs2_sdk::modules::ModuleInfo&
 
 void Remove()
 {
+    if (g_server) g_disconnect.RemoveAll();
+    g_server = nullptr;
     g_visiblePlayerHook.Remove();
     g_visiblePosHook.Remove();
     g_smokeHook.Remove();
@@ -289,31 +248,39 @@ void SetDensityThreshold(float value)
 
 float GetDensityThreshold() { return g_densityThresholdMilli.load(std::memory_order_relaxed) * 0.001F; }
 
-void SetBotDensityThreshold(int slot, float value)
+void ResetSlots()
 {
-    if (slot < 0 || slot >= kMaxBots) return;
-    if (!std::isfinite(value) || (value >= 0.0F && !config::IsValidFixedPointValue(value))) return;
+    ClearReveals();
+    for (auto& threshold : g_thresholds)
+        threshold.store({}, std::memory_order_relaxed);
+    g_botThresholdOverrideCount.store(0, std::memory_order_relaxed);
+    g_lastBotSlot.store(-1, std::memory_order_relaxed);
+    g_lastControllerHandle.store(0, std::memory_order_relaxed);
+    g_lastPawnPointer.store(0, std::memory_order_relaxed);
+}
 
-    const int next = value < 0.0F ? kDefaultThreshold : static_cast<int>(value * 1000.0F);
-    const int previous = g_botThresholdMilli[slot].exchange(next, std::memory_order_relaxed);
-    if (previous == next) return;
-
-    if (previous == kDefaultThreshold && next != kDefaultThreshold)
+bool SetBotDensityThreshold(int slot, float value)
+{
+    if (slot < 0 || slot >= kMaxBots || !std::isfinite(value)) return false;
+    BotThreshold next;
+    if (value >= 0)
     {
-        g_botThresholdOverrideCount.fetch_add(1, std::memory_order_relaxed);
+        if (!config::IsValidFixedPointValue(value)) return false;
+        next.controller = CurrentController(slot);
+        if (!next.controller) return false;
+        next.milli = static_cast<int>(value * 1000.0F);
     }
-    else if (previous != kDefaultThreshold && next == kDefaultThreshold)
-    {
-        g_botThresholdOverrideCount.fetch_sub(1, std::memory_order_relaxed);
-    }
-    g_cacheGeneration.fetch_add(1, std::memory_order_relaxed);
+    const auto previous = g_thresholds[slot].exchange(next, std::memory_order_relaxed);
+    const int delta = int(next.controller != 0) - int(previous.controller != 0);
+    if (delta) g_botThresholdOverrideCount.fetch_add(delta, std::memory_order_relaxed);
+    return true;
 }
 
 float GetBotDensityThreshold(int slot)
 {
     if (slot < 0 || slot >= kMaxBots) return -1.0F;
-    const int value = g_botThresholdMilli[slot].load(std::memory_order_relaxed);
-    return value == kDefaultThreshold ? -1.0F : value * 0.001F;
+    const auto threshold = g_thresholds[slot].load(std::memory_order_relaxed);
+    return threshold.controller ? threshold.milli * 0.001F : -1.0F;
 }
 
 int GetLastBotSlot() { return g_lastBotSlot.load(std::memory_order_relaxed); }
@@ -326,11 +293,14 @@ unsigned int GetLastControllerHandle() { return g_lastControllerHandle.load(std:
 
 uint64_t GetLastPawnPointer() { return g_lastPawnPointer.load(std::memory_order_relaxed); }
 
-void AddRevealSlot(int slot)
+bool AddRevealSlot(int slot)
 {
-    if (slot < 0 || slot >= kMaxBots) return;
-    g_revealHandles[slot].store(0, std::memory_order_relaxed);
+    if (slot < 0 || slot >= kMaxBots) return false;
+    const auto handle = CurrentController(slot);
+    if (!handle) return false;
+    g_revealHandles[slot].store(handle, std::memory_order_relaxed);
     g_revealMask.fetch_or(1ULL << slot, std::memory_order_release);
+    return true;
 }
 
 void RemoveRevealSlot(int slot)

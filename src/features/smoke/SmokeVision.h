@@ -21,7 +21,8 @@ void SetMode(int mode);
 int GetMode();
 void SetDensityThreshold(float value);
 float GetDensityThreshold();
-void SetBotDensityThreshold(int slot, float value);
+void ResetSlots();
+bool SetBotDensityThreshold(int slot, float value);
 
 // An unset override returns -1.
 float GetBotDensityThreshold(int slot);
@@ -32,7 +33,7 @@ int64_t GetIsVisiblePosCalls();
 unsigned int GetLastControllerHandle();
 
 uint64_t GetLastPawnPointer();
-void AddRevealSlot(int slot);
+bool AddRevealSlot(int slot);
 void RemoveRevealSlot(int slot);
 void ClearReveals();
 

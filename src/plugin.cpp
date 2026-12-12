@@ -14,6 +14,7 @@
 #include <schemasystem/schemasystem.h>
 
 #include "features/vision/BotVision.h"
+#include "features/smoke/SmokeVision.h"
 #include "core/commands.h"
 #include "core/game_time.h"
 #include <cs2_sdk/schema.h>
@@ -80,10 +81,13 @@ bool BotVisionPlugin::Load(PluginId id, ISmmAPI* ismm, char* error, size_t maxle
 
     if (!bot_vision::Install(detail, sizeof(detail))) return fail(detail);
 
+    ismm->AddListener(this, this);
     ConVar_Register(FCVAR_RELEASE | FCVAR_GAMEDLL | FCVAR_CLIENT_CAN_EXECUTE);
     BV_LOG_INFO("Loaded %s", GetVersion());
     return true;
 }
+
+void BotVisionPlugin::OnLevelShutdown() { smoke_vision::ResetSlots(); }
 
 bool BotVisionPlugin::Unload(char* /*error*/, size_t /*maxlen*/)
 {
