@@ -8,9 +8,7 @@
 #include "core/commands.h"
 #include "plugin.h"
 
-#include <engine2/isource2server.h>
-#include <game/entitynetworkable.h>
-
+#include <cs2_sdk/entity.h>
 #include <cs2_sdk/hooks.h>
 #include "memory.h"
 #include <cs2_sdk/schema.h>
@@ -18,7 +16,6 @@
 
 #include <nlohmann/json.hpp>
 #include <tier0/dbg.h>
-#include <entityhandle.h>
 
 #include <atomic>
 #include <climits>
@@ -75,20 +72,13 @@ KHook::Return<void> OnDisconnect(ISource2GameClients*, CPlayerSlot slot, ENetwor
 cs2_sdk::hooks::CheckedVirtual<ISource2GameClients, void, CPlayerSlot, ENetworkDisconnectionReason, const char*, uint64, const char*>
     g_disconnect(&ISource2GameClients::ClientDisconnect, &OnDisconnect, nullptr);
 
-int SlotFromController(uint32_t handle)
-{
-    if (handle == 0U || handle == 0xFFFFFFFFU) return -1;
-    const int slot = CEntityHandle(handle).GetEntryIndex() - 1;
-    return slot >= 0 && slot < kMaxBots ? slot : -1;
-}
+static_assert(kMaxBots == cs2_sdk::entity::kPlayerSlots);
 
 uint32_t CurrentController(int slot)
 {
     if (!g_server || !commands::g_gameClients->IsPlayerSlotOccupied(CPlayerSlot(slot))) return 0;
     Entity2Networkable_t controller{};
-    if (!g_server->GetEntity2Networkable(CEntityIndex(slot + 1), &controller) || !controller.m_pEntity) return 0;
-    const auto handle = controller.m_pEntity->GetRefEHandle().ToInt();
-    return SlotFromController(handle) == slot ? handle : 0;
+    return cs2_sdk::entity::ResolveController(g_server, slot, controller);
 }
 
 int ThresholdFromBot(int64_t bot)
@@ -103,7 +93,7 @@ int ThresholdFromBot(int64_t bot)
     const void* pawnAddress = reinterpret_cast<const void*>(pawn); // NOLINT(performance-no-int-to-ptr)
     if (!memory::Read(pawnAddress, g_controllerHandleOffset, handle, memory::FailureDomain::Bot)) return kDefaultThreshold;
     g_lastControllerHandle.store(handle, std::memory_order_relaxed);
-    const int slot = SlotFromController(handle);
+    const int slot = cs2_sdk::entity::ControllerSlot(handle);
     if (slot < 0) return kDefaultThreshold;
     g_lastBotSlot.store(slot, std::memory_order_relaxed);
     const auto threshold = g_thresholds[slot].load(std::memory_order_relaxed);
@@ -116,7 +106,7 @@ bool IsRevealedPlayer(void* player, uint64_t revealMask)
 
     uint32_t handle = 0;
     std::memcpy(&handle, static_cast<const unsigned char*>(player) + g_controllerHandleOffset, sizeof(handle));
-    const int slot = SlotFromController(handle);
+    const int slot = cs2_sdk::entity::ControllerSlot(handle);
     if (slot < 0 || (revealMask & (1ULL << slot)) == 0) return false;
 
     return g_revealHandles[slot].load(std::memory_order_relaxed) == handle;

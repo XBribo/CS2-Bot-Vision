@@ -4,6 +4,7 @@
 #include "features/smoke/SmokeVision.h"
 #include "features/vision/BotVision.h"
 #include "utils/memory.h"
+#include <cs2_sdk/slot_mask.h>
 
 #include <tier0/dbg.h>
 #include <convar.h>
@@ -277,14 +278,9 @@ CON_COMMAND_F(bv_reveal, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
     {
         const uint64_t mask = smoke_vision::GetRevealMask();
         PrintToCaller(context, "reveal: hook=%s\n", smoke_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
-        int shown = 0;
-        for (int slot = 0; slot < smoke_vision::kMaxBots; ++slot)
-        {
-            if ((mask & (1ULL << slot)) == 0) continue;
+        for (int slot : cs2_sdk::SlotMask{ mask })
             PrintToCaller(context, "  slot %d handle=0x%X\n", slot, smoke_vision::GetRevealHandle(slot));
-            ++shown;
-        }
-        if (shown == 0) PrintToCaller(context, "  none\n");
+        if (!mask) PrintToCaller(context, "  none\n");
         return;
     }
 
