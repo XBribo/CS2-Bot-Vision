@@ -8,6 +8,8 @@
 #include <cstdint>
 
 namespace cs2bv::smoke_vision {
+inline constexpr int kMaxBots = 64;
+
 bool Install(const nlohmann::json& gamedata, const cs2_sdk::modules::ModuleInfo& serverModule, char* error, size_t maxLength);
 void Remove();
 bool IsVolumeMode();
@@ -15,17 +17,14 @@ bool IsVolumeMode();
 int64_t GetHitCount();
 
 int64_t GetBlockedCount();
-const char* GetAutoListStatus();
 void SetMode(int mode);
 int GetMode();
 void SetDensityThreshold(float value);
 float GetDensityThreshold();
-bool DensityFunctionReady();
 void SetBotDensityThreshold(int slot, float value);
 
 // An unset override returns -1.
 float GetBotDensityThreshold(int slot);
-int GetMaxBots();
 int GetLastBotSlot();
 bool IsVisiblePosHooked();
 

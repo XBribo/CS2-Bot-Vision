@@ -28,7 +28,6 @@ namespace {
 constexpr const char* kSmokeFunctionName = "CBotManager::IsVisibleThroughSmoke";
 constexpr const char* kVisiblePosName = "CCSBot::IsVisiblePos";
 constexpr const char* kVisiblePlayerName = "CCSBot::IsVisiblePlayer";
-constexpr int kMaxBots = 64;
 constexpr int kDefaultThreshold = INT_MIN;
 
 cs2_sdk::hooks::NativeHook<bool, void*, const void*, const void*> g_smokeHook;
@@ -278,8 +277,6 @@ int64_t GetHitCount() { return g_hitCount.load(std::memory_order_relaxed); }
 
 int64_t GetBlockedCount() { return g_blockedCount.load(std::memory_order_relaxed); }
 
-const char* GetAutoListStatus() { return smoke_density::ListResolved() ? "resolved" : "unavailable"; }
-
 void SetMode(int mode) { g_smokeMode.store(mode, std::memory_order_relaxed); }
 
 int GetMode() { return g_smokeMode.load(std::memory_order_relaxed); }
@@ -291,8 +288,6 @@ void SetDensityThreshold(float value)
 }
 
 float GetDensityThreshold() { return g_densityThresholdMilli.load(std::memory_order_relaxed) * 0.001F; }
-
-bool DensityFunctionReady() { return smoke_density::Ready(); }
 
 void SetBotDensityThreshold(int slot, float value)
 {
@@ -320,8 +315,6 @@ float GetBotDensityThreshold(int slot)
     const int value = g_botThresholdMilli[slot].load(std::memory_order_relaxed);
     return value == kDefaultThreshold ? -1.0F : value * 0.001F;
 }
-
-int GetMaxBots() { return kMaxBots; }
 
 int GetLastBotSlot() { return g_lastBotSlot.load(std::memory_order_relaxed); }
 

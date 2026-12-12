@@ -1,6 +1,7 @@
 #include "core/config.h"
 #include "core/log.h"
-#include "features/vision/BotVision.h"
+#include "features/smoke/SmokeDensity.h"
+#include "features/smoke/SmokeVision.h"
 #include <nlohmann/json.hpp>
 #include <cmath>
 #include <filesystem>
@@ -41,7 +42,7 @@ void ApplyDensityThreshold(const nlohmann::json& smoke)
         WarnInvalidSetting("smoke.density_threshold");
         return;
     }
-    bot_vision::SetDensityThreshold(static_cast<float>(number));
+    smoke_vision::SetDensityThreshold(static_cast<float>(number));
 }
 
 void ApplyStartupConfig(const nlohmann::json& config)
@@ -72,7 +73,7 @@ void ApplyStartupConfig(const nlohmann::json& config)
                 const auto& mode = smoke["mode"];
                 if (mode.is_number_integer() && (mode == 0 || mode == 1))
                 {
-                    bot_vision::SetSmokeMode(mode.get<int>());
+                    smoke_vision::SetMode(mode.get<int>());
                 }
                 else
                 {
@@ -98,7 +99,7 @@ void ApplyStartupConfig(const nlohmann::json& config)
                 BV_LOG_WARN("bullet_holes radius/duration ignored: fixed radius=20/80 duration=1");
             if (bulletHoles.contains("enabled"))
             {
-                if (bulletHoles["enabled"].is_boolean()) bot_vision::SetBulletHolesEnabled(bulletHoles["enabled"].get<bool>());
+                if (bulletHoles["enabled"].is_boolean()) smoke_density::EnableBullets(bulletHoles["enabled"].get<bool>());
                 else
                     WarnInvalidSetting("bullet_holes.enabled");
             }

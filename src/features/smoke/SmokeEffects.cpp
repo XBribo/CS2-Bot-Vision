@@ -137,8 +137,8 @@ BulletSample HoleCache::SampleBullet(Vec3 point, const PreparedView& snapshot)
 }
 bool HoleCache::MayAffectRay(Vec3 from, Vec3 to, const PreparedView& snapshot)
 {
-    // Bullet displacement precedes HE warps.
-    if (!snapshot.he.empty() && !snapshot.bullets.empty()) return true;
+    if (snapshot.Empty()) return false;
+    // Either overlap keeps both effects. Without a bullet overlap no sample can be displaced into an HE.
     // One-cell padding covers centers and rounding.
     const Vec3 minimum{ std::min(from.x, to.x) - 20, std::min(from.y, to.y) - 20, std::min(from.z, to.z) - 20 };
     const Vec3 maximum{ std::max(from.x, to.x) + 20, std::max(from.y, to.y) + 20, std::max(from.z, to.z) + 20 };

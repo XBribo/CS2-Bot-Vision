@@ -1,6 +1,9 @@
 #include "commands.h"
 #include "config.h"
+#include "features/smoke/SmokeDensity.h"
+#include "features/smoke/SmokeVision.h"
 #include "features/vision/BotVision.h"
+#include "utils/memory.h"
 
 #include <tier0/dbg.h>
 #include <convar.h>
@@ -17,7 +20,8 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace bot_vision = cs2bv::bot_vision;
+namespace smoke_vision = cs2bv::smoke_vision;
+namespace smoke_density = cs2bv::smoke_density;
 using cs2bv::commands::PrintToCaller;
 
 namespace {
@@ -58,7 +62,7 @@ bool ReadFloat(const CCommandContext& context, const char* argument, float& valu
 
 bool ReadSlot(const CCommandContext& context, const char* argument, int& slot)
 {
-    return ReadInt(context, argument, 0, bot_vision::GetMaxBots() - 1, slot);
+    return ReadInt(context, argument, 0, smoke_vision::kMaxBots - 1, slot);
 }
 
 bool ReadDensity(const CCommandContext& context, const char* argument, float& value, bool allowClear = false)
@@ -101,16 +105,17 @@ CON_COMMAND_F(bv_status, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
               "Print BotVision plugin status.",
               FCVAR_NONE)
 {
-    const auto [he, bullets] = bot_vision::GetActiveEffectCounts();
+    const auto [he, bullets] = smoke_density::ActiveEffectCounts();
     PrintToCaller(context,
                   "[BotVision] mode=%d model=%s blocked=%lld/%lld he=%d bullets=%d\n"
                   "  list=%s cache=%d hits=%llu misses=%llu\n"
                   "  reads: %s\n",
-                  bot_vision::GetSmokeMode(), bot_vision::GetModelStatus(), static_cast<long long>(bot_vision::GetBlockedCount()),
-                  static_cast<long long>(bot_vision::GetHitCount()), he, bullets, bot_vision::GetAutoListStatus(),
-                  bot_vision::GetGeometryCacheEnabled(), static_cast<unsigned long long>(bot_vision::GetGeometryCacheHits()),
-                  static_cast<unsigned long long>(bot_vision::GetGeometryCacheMisses()), bot_vision::GetSafeReadDiag());
-    if (const char* reason = bot_vision::GetBulletHolesError()) PrintToCaller(context, "  bullet holes unavailable: %s\n", reason);
+                  smoke_vision::GetMode(), smoke_density::Status(), static_cast<long long>(smoke_vision::GetBlockedCount()),
+                  static_cast<long long>(smoke_vision::GetHitCount()), he, bullets,
+                  smoke_density::ListResolved() ? "resolved" : "unavailable", smoke_density::GeometryCacheEnabled(),
+                  static_cast<unsigned long long>(smoke_density::CacheHits()),
+                  static_cast<unsigned long long>(smoke_density::CacheMisses()), cs2bv::memory::Diagnostics());
+    if (const char* reason = smoke_density::BulletError()) PrintToCaller(context, "  bullet holes unavailable: %s\n", reason);
 }
 
 CON_COMMAND_F(bv_geometry_cache, "bv_geometry_cache [0|1] - compare cached and uncached smoke geometry.", FCVAR_NONE)
@@ -120,9 +125,9 @@ CON_COMMAND_F(bv_geometry_cache, "bv_geometry_cache [0|1] - compare cached and u
         if (!CanModify(context)) return;
         int enabled = 0;
         if (!ReadInt(context, args.Arg(1), 0, 1, enabled)) return;
-        bot_vision::SetGeometryCacheEnabled(enabled != 0);
+        smoke_density::EnableGeometryCache(enabled != 0);
     }
-    PrintToCaller(context, "geometry_cache=%d\n", bot_vision::GetGeometryCacheEnabled());
+    PrintToCaller(context, "geometry_cache=%d\n", smoke_density::GeometryCacheEnabled());
 }
 
 CON_COMMAND_F(bv_test_los, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
@@ -160,10 +165,13 @@ CON_COMMAND_F(bv_test_los, // NOLINT(misc-use-anonymous-namespace,bugprone-throw
         coordinates[1] = eye.y;
         coordinates[2] = eye.z;
     }
-    const auto result = bot_vision::TestLos(coordinates, coordinates + 3, heOnly);
+    const auto result = cs2bv::bot_vision::TestLos(coordinates, coordinates + 3, heOnly);
     if (!result) PrintToCaller(context, "smoke unavailable\n");
-    else if (heOnly) PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", result->raw, result->density, result->raw - result->density);
-    else PrintToCaller(context, "blocked=%d density=%.4f raw=%.4f threshold=%.3f\n", result->blocked, result->density, result->raw, result->threshold);
+    else if (heOnly)
+        PrintToCaller(context, "raw=%.4f he_only=%.4f removed=%.4f\n", result->raw, result->density, result->raw - result->density);
+    else
+        PrintToCaller(context, "blocked=%d density=%.4f raw=%.4f threshold=%.3f\n", result->blocked, result->density, result->raw,
+                      result->threshold);
 }
 
 CON_COMMAND_F(bv_smoke_mode, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
@@ -172,19 +180,19 @@ CON_COMMAND_F(bv_smoke_mode, // NOLINT(misc-use-anonymous-namespace,bugprone-thr
 {
     if (args.ArgC() < 2)
     {
-        PrintToCaller(context, "mode=%d threshold=%.3f model=%s\n", bot_vision::GetSmokeMode(), bot_vision::GetDensityThreshold(),
-                      bot_vision::GetModelStatus());
+        PrintToCaller(context, "mode=%d threshold=%.3f model=%s\n", smoke_vision::GetMode(), smoke_vision::GetDensityThreshold(),
+                      smoke_density::Status());
         return;
     }
     if (!CanModify(context)) return;
     int mode = 0;
     if (!ReadInt(context, args.Arg(1), 0, 1, mode)) return;
-    if (mode == 0 && !bot_vision::IsDensityFnResolved())
+    if (mode == 0 && !smoke_density::Ready())
     {
-        PrintToCaller(context, "Smoke density unavailable: %s\n", bot_vision::GetModelStatus());
+        PrintToCaller(context, "Smoke density unavailable: %s\n", smoke_density::Status());
         return;
     }
-    bot_vision::SetSmokeMode(mode);
+    smoke_vision::SetMode(mode);
     PrintToCaller(context, "smoke_mode=%d\n", mode);
 }
 
@@ -197,9 +205,9 @@ CON_COMMAND_F(bv_density_threshold, // NOLINT(misc-use-anonymous-namespace,bugpr
         float threshold = 0.0F;
         if (!CanModify(context)) return;
         if (!ReadDensity(context, args.Arg(1), threshold)) return;
-        bot_vision::SetDensityThreshold(threshold);
+        smoke_vision::SetDensityThreshold(threshold);
     }
-    PrintToCaller(context, "density_threshold=%.3f\n", bot_vision::GetDensityThreshold());
+    PrintToCaller(context, "density_threshold=%.3f\n", smoke_vision::GetDensityThreshold());
 }
 
 CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-throwing-static-initialization)
@@ -209,7 +217,7 @@ CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-th
 {
     if (args.ArgC() < 2)
     {
-        if (!bot_vision::IsVisiblePosHooked())
+        if (!smoke_vision::IsVisiblePosHooked())
         {
             PrintToCaller(context, "IsVisiblePos unavailable.\n");
             return;
@@ -217,13 +225,13 @@ CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-th
         PrintToCaller(context,
                       "bot_density: global=%.3f lastSlot=%d\n"
                       "  calls=%lld controller=0x%X pawn=0x%llX\n",
-                      bot_vision::GetDensityThreshold(), bot_vision::GetLastBotSlot(), bot_vision::GetIsVisiblePosCalls(),
-                      bot_vision::GetLastCtrlHandle(), bot_vision::GetLastPawnPtr());
-        const int maxBots = bot_vision::GetMaxBots();
+                      smoke_vision::GetDensityThreshold(), smoke_vision::GetLastBotSlot(), smoke_vision::GetIsVisiblePosCalls(),
+                      smoke_vision::GetLastControllerHandle(), smoke_vision::GetLastPawnPointer());
+        const int maxBots = smoke_vision::kMaxBots;
         int shown = 0;
         for (int slot = 0; slot < maxBots; ++slot)
         {
-            const float threshold = bot_vision::GetBotDensityThreshold(slot);
+            const float threshold = smoke_vision::GetBotDensityThreshold(slot);
             if (threshold >= 0.0F)
             {
                 PrintToCaller(context, "  slot %d = %.3f\n", slot, threshold);
@@ -240,10 +248,10 @@ CON_COMMAND_F(bv_bot_density, // NOLINT(misc-use-anonymous-namespace,bugprone-th
         float threshold = 0.0F;
         if (!CanModify(context)) return;
         if (!ReadDensity(context, args.Arg(2), threshold, true)) return;
-        bot_vision::SetBotDensityThreshold(slot, threshold);
+        smoke_vision::SetBotDensityThreshold(slot, threshold);
     }
-    const float threshold = bot_vision::GetBotDensityThreshold(slot);
-    if (threshold < 0.0F) PrintToCaller(context, "slot %d density=default (%.3f)\n", slot, bot_vision::GetDensityThreshold());
+    const float threshold = smoke_vision::GetBotDensityThreshold(slot);
+    if (threshold < 0.0F) PrintToCaller(context, "slot %d density=default (%.3f)\n", slot, smoke_vision::GetDensityThreshold());
     else
         PrintToCaller(context, "slot %d density=%.3f\n", slot, threshold);
 }
@@ -255,13 +263,13 @@ CON_COMMAND_F(bv_reveal, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
     const char* action = args.ArgC() >= 2 ? args.Arg(1) : "list";
     if (std::strcmp(action, "list") == 0)
     {
-        const uint64_t mask = bot_vision::GetRevealMask();
-        PrintToCaller(context, "reveal: hook=%s\n", bot_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
+        const uint64_t mask = smoke_vision::GetRevealMask();
+        PrintToCaller(context, "reveal: hook=%s\n", smoke_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
         int shown = 0;
-        for (int slot = 0; slot < bot_vision::GetMaxBots(); ++slot)
+        for (int slot = 0; slot < smoke_vision::kMaxBots; ++slot)
         {
             if ((mask & (1ULL << slot)) == 0) continue;
-            PrintToCaller(context, "  slot %d handle=0x%X\n", slot, bot_vision::GetRevealHandle(slot));
+            PrintToCaller(context, "  slot %d handle=0x%X\n", slot, smoke_vision::GetRevealHandle(slot));
             ++shown;
         }
         if (shown == 0) PrintToCaller(context, "  none\n");
@@ -271,7 +279,7 @@ CON_COMMAND_F(bv_reveal, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
     if (!CanModify(context)) return;
     if (std::strcmp(action, "clear") == 0)
     {
-        bot_vision::ClearReveals();
+        smoke_vision::ClearReveals();
         PrintToCaller(context, "reveal: cleared\n");
         return;
     }
@@ -290,12 +298,12 @@ CON_COMMAND_F(bv_reveal, // NOLINT(misc-use-anonymous-namespace,bugprone-throwin
 
     if (add)
     {
-        bot_vision::AddRevealSlot(slot);
-        PrintToCaller(context, "reveal: slot=%d added (hook=%s)\n", slot, bot_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
+        smoke_vision::AddRevealSlot(slot);
+        PrintToCaller(context, "reveal: slot=%d added (hook=%s)\n", slot, smoke_vision::IsVisiblePlayerHooked() ? "active" : "unavailable");
     }
     else
     {
-        bot_vision::RemoveRevealSlot(slot);
+        smoke_vision::RemoveRevealSlot(slot);
         PrintToCaller(context, "reveal: slot=%d removed\n", slot);
     }
 }
@@ -309,8 +317,9 @@ CON_COMMAND_F(bv_bullet_holes, // NOLINT(misc-use-anonymous-namespace,bugprone-t
         if (!CanModify(context)) return;
         int enabled = 0;
         if (!ReadInt(context, args.Arg(1), 0, 1, enabled)) return;
-        bot_vision::SetBulletHolesEnabled(enabled != 0);
+        smoke_density::EnableBullets(enabled != 0);
     }
-    if (const char* reason = bot_vision::GetBulletHolesError()) PrintToCaller(context, "bullet_holes=0 (unavailable: %s)\n", reason);
-    else PrintToCaller(context, "bullet_holes=%d\n", bot_vision::GetBulletHolesEnabled() ? 1 : 0);
+    if (const char* reason = smoke_density::BulletError()) PrintToCaller(context, "bullet_holes=0 (unavailable: %s)\n", reason);
+    else
+        PrintToCaller(context, "bullet_holes=%d\n", smoke_density::BulletsEnabled() ? 1 : 0);
 }

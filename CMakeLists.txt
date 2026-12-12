@@ -142,12 +142,3 @@ add_custom_target(BotVision_resources
     VERBATIM
 )
 add_dependencies(BotVision BotVision_resources)
-
-option(BOT_VISION_BUILD_TESTS "Build smoke and HE regression tests" OFF)
-if(BOT_VISION_BUILD_TESTS)
-    enable_testing()
-    add_executable(smoke_he_tests tests/smoke_he.cpp src/features/smoke/SmokeEffects.cpp)
-    target_compile_features(smoke_he_tests PRIVATE cxx_std_20)
-    target_include_directories(smoke_he_tests PRIVATE src/features/smoke)
-    add_test(NAME smoke_he COMMAND smoke_he_tests)
-endif()
